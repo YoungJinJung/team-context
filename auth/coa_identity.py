@@ -24,9 +24,13 @@ class CoaIdentity:
     For resource-bound Cognito tokens, pass the resource URL as audience and
     the app client ID as client_id. Without client_id, audience is the app
     client ID and only the existing unbound behavior is supported.
+
+    Entra requires authorized_parties: the app client IDs allowed in `azp`.
+    AgentCore's allowed-clients check reads `client_id`, which Entra v2
+    access tokens do not carry, so the client is checked here instead.
     """
 
-    def __init__(self, issuer, audience, region, scope, mode, auth_enabled, *, client_id=None):
+    def __init__(self, issuer, audience, region, scope, mode, auth_enabled, *, client_id=None, authorized_parties=None):
         if auth_enabled is not True or not all(_nonempty(value) for value in (issuer, audience, region, scope)) or len(scope.split()) != 1:
             raise ValueError('Invalid authentication configuration')
         if client_id is not None and (mode != 'cognito' or not isinstance(client_id, str) or not re.fullmatch(r'[A-Za-z0-9_+]{1,128}', client_id)):
@@ -35,7 +39,15 @@ class CoaIdentity:
         if url.scheme != 'https' or not url.hostname or url.username or url.password or url.port or url.query or url.fragment:
             raise ValueError('Invalid issuer')
         self._tenant = None
+        if (mode == 'entra') != (authorized_parties is not None):
+            raise ValueError('Invalid authentication configuration')
         if mode == 'entra':
+            try:
+                self._authorized_parties = frozenset(authorized_parties)
+                if isinstance(authorized_parties, str) or not self._authorized_parties or any(str(UUID(value)) != value for value in self._authorized_parties):
+                    raise ValueError
+            except (ValueError, AttributeError, TypeError):
+                raise ValueError('Invalid authentication configuration') from None
             parts = url.path.split('/')
             try:
                 if url.netloc != 'login.microsoftonline.com' or len(parts) != 3 or parts[2] != 'v2.0' or str(UUID(parts[1])) != parts[1]:
@@ -69,7 +81,8 @@ class CoaIdentity:
             if any(name in claims and (type(claims[name]) is not int or claims[name] > now) for name in ('iat', 'nbf')):
                 return None
             if self._mode == 'entra':
-                if claims.get('ver') != '2.0' or claims.get('tid') != self._tenant or not _nonempty(claims.get('oid')):
+                if (claims.get('ver') != '2.0' or claims.get('tid') != self._tenant or not _nonempty(claims.get('oid'))
+                        or claims.get('azp') not in self._authorized_parties):
                     return None
                 try:
                     if str(UUID(claims['oid'])) != claims['oid']:
