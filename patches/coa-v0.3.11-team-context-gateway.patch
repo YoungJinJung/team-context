@@ -1,0 +1,319 @@
+diff --git a/infra/bin/app.ts b/infra/bin/app.ts
+index 6ecad77..1811247 100644
+--- a/infra/bin/app.ts
++++ b/infra/bin/app.ts
+@@ -48,6 +48,7 @@ import {
+   OntologyStack,
+   ServeStack,
+   SourcesStack,
++  TeamContextGatewayStack,
+   VkgStack,
+ } from "../lib/stacks/services";
+ 
+@@ -234,6 +235,19 @@ async function deploy(): Promise<void> {
+     `${stackPrefix}-auth`,
+     authProps,
+   );
++  // Team Context: the gateway in front of the Context Manager. The services
++  // need its ARN at synth time, so a deployment without
++  // team_context_gateway_arn creates only the foundation stacks and the gateway.
++  const teamContextGateway = new TeamContextGatewayStack(
++    app,
++    `${stackPrefix}-team-context-gateway`,
++  );
++  teamContextGateway.addDependency(auth); // needs /issuer and both client ID SSM params
++  if (app.node.tryGetContext("team_context_gateway_arn") === undefined) {
++    cdk.Aspects.of(app).add(new BrandEnvAspect());
++    app.synth();
++    return;
++  }
+   const guardrail = new GuardrailStack(app, `${stackPrefix}-guardrail`);
+   const storage = new StorageStack(app, `${stackPrefix}-storage`, {
+     network,
+diff --git a/infra/lib/stacks/services/index.ts b/infra/lib/stacks/services/index.ts
+index c8dd80a..8c138c3 100644
+--- a/infra/lib/stacks/services/index.ts
++++ b/infra/lib/stacks/services/index.ts
+@@ -9,4 +9,5 @@ export { NamespaceStack } from "./namespace-stack";
+ export { OntologyStack } from "./ontology-stack";
+ export { ServeStack } from "./serve-stack";
+ export { SourcesStack } from "./sources-stack";
++export { TeamContextGatewayStack } from "./team-context-gateway-stack";
+ export { VkgStack } from "./vkg-stack";
+diff --git a/infra/lib/stacks/services/serve-stack.ts b/infra/lib/stacks/services/serve-stack.ts
+index adfc61c..7b38a50 100644
+--- a/infra/lib/stacks/services/serve-stack.ts
++++ b/infra/lib/stacks/services/serve-stack.ts
+@@ -760,6 +760,22 @@ export class ServeStack extends SCLStack {
+         { HostingEnvironments: [{ Arn: gatewayArn }] },
+       );
+ 
++      // Team Context: the gateway's Context Manager target forwards the caller's
++      // delegated access token unchanged, so the runtime sees the user's identity.
++      const gatewayTarget = this.node.tryGetContext("team_context_gateway_target");
++      if (typeof gatewayTarget !== "string" || !/^(?:[0-9a-zA-Z]-?){1,100}$/.test(gatewayTarget)) {
++        throw new Error("team_context_gateway_target must be a gateway target name");
++      }
++      new bedrockagentcore.CfnGatewayTarget(this, "TeamContextGatewayTarget", {
++        gatewayIdentifier: gatewayMatch[4],
++        name: gatewayTarget,
++        description: "Team Context: Context Manager runtime with caller JWT passthrough",
++        targetConfiguration: {
++          http: { agentcoreRuntime: { arn: runtime.agentRuntimeArn, qualifier: "DEFAULT" } },
++        },
++        credentialProviderConfigurations: [{ credentialProviderType: "JWT_PASSTHROUGH" }],
++      });
++
+       // Grant runtime access to Memory (short-term read/write for session history)
+       memory.grantWrite(runtime);
+       memory.grantRead(runtime);
+diff --git a/infra/lib/stacks/services/team-context-gateway-stack.ts b/infra/lib/stacks/services/team-context-gateway-stack.ts
+new file mode 100644
+index 0000000..074f6ca
+--- /dev/null
++++ b/infra/lib/stacks/services/team-context-gateway-stack.ts
+@@ -0,0 +1,70 @@
++// Team Context: the AgentCore Gateway that fronts the Context Manager runtime.
++import * as cdk from "aws-cdk-lib";
++import * as bedrockagentcore from "aws-cdk-lib/aws-bedrockagentcore";
++import * as iam from "aws-cdk-lib/aws-iam";
++import * as ssm from "aws-cdk-lib/aws-ssm";
++import { Construct } from "constructs";
++import { resolveContext } from "../../context";
++import { SCLStack } from "../../constructs";
++import { delegatedAccessToken } from "./team-context-access-token";
++
++/**
++ * Gateway with the same delegated access-token rule as the runtimes: the
++ * Team Context resource audience and scope, `token_use=access`, and the web
++ * or MCP client. It has no protocol type, as AgentCore Runtime targets require.
++ *
++ * Its ARN is only known after deployment, and the services need it at synth
++ * time (`team_context_gateway_arn`), so it is deployed before them. The serve
++ * stack adds the Context Manager target, which passes the caller's JWT through.
++ */
++export class TeamContextGatewayStack extends SCLStack {
++  public readonly gatewayArn: string;
++
++  constructor(scope: Construct, id: string, props?: cdk.StackProps) {
++    super(scope, id, props);
++    const { ssmPrefix } = resolveContext(this.node);
++    const accessToken = delegatedAccessToken(this.node);
++    const parameter = (name: string) => ssm.StringParameter.valueForStringParameter(this, `${ssmPrefix}/${name}`);
++
++    // The gateway only forwards the caller's token (JWT_PASSTHROUGH), so its
++    // role needs no permissions of its own.
++    const role = new iam.Role(this, "GatewayRole", {
++      roleName: this.prefixed("team-context-gateway"),
++      description: "Team Context gateway role; forwards caller JWTs and holds no permissions",
++      assumedBy: new iam.ServicePrincipal("bedrock-agentcore.amazonaws.com", {
++        conditions: {
++          StringEquals: { "aws:SourceAccount": this.account },
++          ArnLike: { "aws:SourceArn": `arn:${this.partition}:bedrock-agentcore:${this.region}:${this.account}:gateway/*` },
++        },
++      }),
++    });
++
++    const gateway = new bedrockagentcore.CfnGateway(this, "Gateway", {
++      name: this.prefixed("team-context-gateway"),
++      description: "Team Context: accepts only delegated access tokens for the Context Manager",
++      authorizerType: "CUSTOM_JWT",
++      authorizerConfiguration: {
++        customJwtAuthorizer: {
++          discoveryUrl: `${parameter("issuer")}/.well-known/openid-configuration`,
++          allowedAudience: [accessToken.resourceUrl],
++          allowedClients: [parameter("userpool-client-id"), parameter("mcp-client-id")],
++          allowedScopes: [accessToken.scope],
++          customClaims: [
++            {
++              inboundTokenClaimName: "token_use",
++              inboundTokenClaimValueType: "STRING",
++              authorizingClaimMatchValue: { claimMatchOperator: "EQUALS", claimMatchValue: { matchValueString: "access" } },
++            },
++          ],
++        },
++      },
++      roleArn: role.roleArn,
++    });
++    this.gatewayArn = gateway.attrGatewayArn;
++
++    new cdk.CfnOutput(this, "GatewayArn", {
++      value: gateway.attrGatewayArn,
++      description: "Pass to the service stacks as -c team_context_gateway_arn=<value>",
++    });
++  }
++}
+diff --git a/infra/test/services/serve-stack.test.ts b/infra/test/services/serve-stack.test.ts
+index cd7d91c..58fa27d 100644
+--- a/infra/test/services/serve-stack.test.ts
++++ b/infra/test/services/serve-stack.test.ts
+@@ -29,6 +29,7 @@ const BASE_CONTEXT = {
+   env: DEFAULT_ENV,
+   team_context_gateway_arn:
+     "arn:aws:bedrock-agentcore:us-east-1:123456789012:gateway/tc-0123456789",
++  team_context_gateway_target: "ContextManager",
+   team_context_resource_url: "https://tc-0123456789.gateway.bedrock-agentcore.us-east-1.amazonaws.com",
+   team_context_scope: "team-context/source.read",
+   context_manager_image_uri:
+@@ -102,6 +103,34 @@ describe("ServeStack - delegated access tokens", () => {
+   });
+ });
+ 
++describe("ServeStack - gateway target", () => {
++  it("routes the gateway's Context Manager target to the runtime with caller JWT passthrough", () => {
++    const template = createStack();
++    const [runtime] = Object.keys(template.findResources("AWS::BedrockAgentCore::Runtime"));
++    const targets = Object.values(template.findResources("AWS::BedrockAgentCore::GatewayTarget"));
++    expect(targets).toHaveLength(1);
++    expect(targets[0].Properties).toMatchObject({
++      GatewayIdentifier: "tc-0123456789",
++      Name: "ContextManager",
++      TargetConfiguration: {
++        Http: { AgentcoreRuntime: { Arn: { "Fn::GetAtt": [runtime, "AgentRuntimeArn"] }, Qualifier: "DEFAULT" } },
++      },
++    });
++    expect(targets[0].Properties.CredentialProviderConfigurations).toEqual([
++      { CredentialProviderType: "JWT_PASSTHROUGH" },
++    ]);
++  });
++
++  it.each([undefined, "", "../escape", "Context Manager", "a".repeat(201)])(
++    "rejects an invalid target name: %s",
++    (gatewayTarget) => {
++      expect(() => createStack({ team_context_gateway_target: gatewayTarget })).toThrow(
++        "team_context_gateway_target must be a gateway target name",
++      );
++    },
++  );
++});
++
+ describe("ServeStack - gateway-only runtime", () => {
+   it("restricts the runtime to the configured gateway", () => {
+     createStack().hasResourceProperties("AWS::BedrockAgentCore::Runtime", {
+diff --git a/infra/test/services/team-context-gateway-stack.test.ts b/infra/test/services/team-context-gateway-stack.test.ts
+new file mode 100644
+index 0000000..33bb207
+--- /dev/null
++++ b/infra/test/services/team-context-gateway-stack.test.ts
+@@ -0,0 +1,85 @@
++// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
++// SPDX-License-Identifier: Apache-2.0
++import * as cdk from "aws-cdk-lib";
++import { Template } from "aws-cdk-lib/assertions";
++import { TeamContextGatewayStack } from "../../lib/stacks/services";
++import { DEFAULT_ENV, DEFAULT_RESOURCE_PREFIX } from "../../lib/constants";
++
++const RESOURCE = "https://team-context.example.test/api";
++const CONTEXT = {
++  resource_prefix: DEFAULT_RESOURCE_PREFIX,
++  env: DEFAULT_ENV,
++  team_context_resource_url: RESOURCE,
++  team_context_scope: `${RESOURCE}/source.read`,
++};
++
++function synth(context: Record<string, unknown> = CONTEXT): Template {
++  const app = new cdk.App({ context });
++  return Template.fromStack(
++    new TeamContextGatewayStack(app, "TeamContextGateway", { env: { account: "123456789012", region: "us-east-1" } }),
++  );
++}
++
++function parameterName(template: Template, value: unknown): unknown {
++  const ref = (value as { Ref?: string }).Ref;
++  return ref ? template.toJSON().Parameters[ref].Default : value;
++}
++
++describe("TeamContextGatewayStack", () => {
++  const template = synth();
++  const gateway = Object.values(template.findResources("AWS::BedrockAgentCore::Gateway"))[0];
++
++  it("accepts only delegated access tokens from the web or MCP client", () => {
++    const authorizer = gateway.Properties.AuthorizerConfiguration.CustomJWTAuthorizer;
++    expect(gateway.Properties.AuthorizerType).toBe("CUSTOM_JWT");
++    expect(authorizer.AllowedAudience).toEqual([RESOURCE]);
++    expect(authorizer.AllowedScopes).toEqual([`${RESOURCE}/source.read`]);
++    expect(authorizer.CustomClaims).toEqual([
++      {
++        InboundTokenClaimName: "token_use",
++        InboundTokenClaimValueType: "STRING",
++        AuthorizingClaimMatchValue: { ClaimMatchOperator: "EQUALS", ClaimMatchValue: { MatchValueString: "access" } },
++      },
++    ]);
++    expect(authorizer.AllowedClients.map((client: unknown) => parameterName(template, client))).toEqual([
++      `/${DEFAULT_RESOURCE_PREFIX}/userpool-client-id`,
++      `/${DEFAULT_RESOURCE_PREFIX}/mcp-client-id`,
++    ]);
++    const discovery = authorizer.DiscoveryUrl["Fn::Join"][1];
++    expect(parameterName(template, discovery[0])).toBe(`/${DEFAULT_RESOURCE_PREFIX}/issuer`);
++    expect(discovery[1]).toBe("/.well-known/openid-configuration");
++  });
++
++  it("has no protocol type, as AgentCore Runtime targets require", () => {
++    expect(gateway.Properties.ProtocolType).toBeUndefined();
++  });
++
++  it("gives the gateway a role limited to this account's gateways and no permissions", () => {
++    template.resourceCountIs("AWS::IAM::Policy", 0);
++    const role = Object.values(template.findResources("AWS::IAM::Role"))[0];
++    expect(role.Properties.ManagedPolicyArns).toBeUndefined();
++    expect(role.Properties.Policies).toBeUndefined();
++    expect(role.Properties.AssumeRolePolicyDocument.Statement).toEqual([
++      {
++        Action: "sts:AssumeRole",
++        Effect: "Allow",
++        Principal: { Service: "bedrock-agentcore.amazonaws.com" },
++        Condition: {
++          StringEquals: { "aws:SourceAccount": "123456789012" },
++          ArnLike: { "aws:SourceArn": { "Fn::Join": ["", ["arn:", { Ref: "AWS::Partition" }, ":bedrock-agentcore:us-east-1:123456789012:gateway/*"]] } },
++        },
++      },
++    ]);
++  });
++
++  it("outputs the gateway ARN for the service stacks", () => {
++    template.hasOutput("GatewayArn", { Value: { "Fn::GetAtt": [Object.keys(template.findResources("AWS::BedrockAgentCore::Gateway"))[0], "GatewayArn"] } });
++  });
++
++  it.each([{ team_context_resource_url: undefined }, { team_context_scope: "two scopes" }])(
++    "rejects invalid access token settings %o",
++    (changes) => {
++      expect(() => synth({ ...CONTEXT, ...changes })).toThrow(/team_context_(resource_url|scope)/);
++    },
++  );
++});
+diff --git a/infra/test/team-context-gateway-app.test.ts b/infra/test/team-context-gateway-app.test.ts
+new file mode 100644
+index 0000000..a2aaaa2
+--- /dev/null
++++ b/infra/test/team-context-gateway-app.test.ts
+@@ -0,0 +1,30 @@
++// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
++// SPDX-License-Identifier: Apache-2.0
++import * as fs from "fs";
++import * as path from "path";
++
++/**
++ * A source assertion, as `infra/bin/app.ts` reads SSM at module scope and cannot
++ * be synthesised in a unit test. Without `team_context_gateway_arn`, the app must
++ * stop after the foundation stacks and the gateway: every service needs the ARN.
++ */
++describe("app Team Context gateway bootstrap", () => {
++  const source = fs.readFileSync(path.join(__dirname, "..", "bin", "app.ts"), "utf-8");
++
++  it("creates the gateway after auth and returns before any service stack", () => {
++    const auth = source.indexOf("new IdpAuthenticationStack(");
++    const gateway = source.indexOf("new TeamContextGatewayStack(");
++    const guard = source.indexOf('if (app.node.tryGetContext("team_context_gateway_arn") === undefined) {');
++    const ret = source.indexOf("    return;\n  }", guard);
++    const firstService = Math.min(
++      ...["new GuardrailStack(", "new ServeStack(", "new McpStack(", "new DataLayerStack(", "new WebStack("].map((s) => source.indexOf(s)),
++    );
++    expect(auth).toBeGreaterThan(0);
++    expect(gateway).toBeGreaterThan(auth);
++    expect(source).toContain("teamContextGateway.addDependency(auth);");
++    expect(guard).toBeGreaterThan(gateway);
++    expect(ret).toBeGreaterThan(guard);
++    expect(ret).toBeLessThan(firstService);
++    expect(source.slice(guard, ret)).toContain("app.synth();");
++  });
++});
