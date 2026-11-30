@@ -1,0 +1,199 @@
+diff --git a/packages/context-manager/src/coa_serve/main.py b/packages/context-manager/src/coa_serve/main.py
+index cefe2de..ad7df5a 100644
+--- a/packages/context-manager/src/coa_serve/main.py
++++ b/packages/context-manager/src/coa_serve/main.py
+@@ -867,26 +867,35 @@ async def _setup_streaming_session(
+     if not (_session_manager and session_user_id):
+         return session_id, conversation_history
+ 
++    # Team Context: a client-supplied ID is used only when this user's metadata
++    # already holds it. Any other ID, or a failed check, gets a new server-issued
++    # session; the client learns it from the response.
++    owned = False
+     try:
++        if session_id and _session_metadata:
++            owned = await _session_metadata.validate_ownership(session_user_id, session_id)
++            if not owned:
++                logger.warning("session_not_owned", session_id=session_id)
++                session_id = None
+         if not session_id and _session_metadata:
+             meta_record = await _session_metadata.create(session_user_id, namespace_id=namespace, title=query[:60])
+             session_id = meta_record.session_id
+-        elif session_id and _session_metadata:
+-            is_owner = await _session_metadata.validate_ownership(session_user_id, session_id)
+-            if not is_owner:
+-                try:
+-                    await _session_metadata.create(session_user_id, namespace_id=namespace, session_id=session_id)
+-                except Exception:
+-                    logger.warning("session_adopt_failed", session_id=session_id, exc_info=True)
++            owned = True
+     except Exception as e:
+         logger.warning("session_metadata_op_failed", error=str(e), exc_info=True)
++        if not owned:
++            session_id = None
+ 
+-    sid, conversation_history = await _session_manager.create_or_resume(
++    sid, _history = await _session_manager.create_or_resume(
+         user_id=session_user_id,
+         namespace_id=namespace,
+         session_id=session_id,
+     )
+-    return sid, conversation_history
++    # Team Context: stored answers may hold private source content the caller
++    # can no longer access, and nothing records which sources they used, so
++    # they are not fed back to the model. Turns are still saved for the UI.
++    # ponytail: no history replay; restore it with per-turn source provenance (#73).
++    return sid, None
+ 
+ 
+ async def _persist_turn(
+diff --git a/packages/context-manager/tests/unit/test_team_context_sessions.py b/packages/context-manager/tests/unit/test_team_context_sessions.py
+new file mode 100644
+index 0000000..897ccd2
+--- /dev/null
++++ b/packages/context-manager/tests/unit/test_team_context_sessions.py
+@@ -0,0 +1,65 @@
++# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Team Context: streaming sessions never take over an unowned ID or replay history."""
++from types import SimpleNamespace
++from unittest.mock import AsyncMock, MagicMock
++
++import pytest
++from coa_serve import main
++
++
++@pytest.fixture
++def stores(monkeypatch):
++    metadata = MagicMock()
++    metadata.validate_ownership = AsyncMock(return_value=True)
++    metadata.create = AsyncMock(return_value=SimpleNamespace(session_id="server-issued"))
++    manager = MagicMock()
++    manager.create_or_resume = AsyncMock(side_effect=lambda user_id, namespace_id, session_id: (
++        session_id or "generated", [{"role": "user", "content": "old private answer"}]))
++    monkeypatch.setattr(main, "_session_metadata", metadata)
++    monkeypatch.setattr(main, "_session_manager", manager)
++    return metadata, manager
++
++
++async def setup(session_id):
++    payload = {"sessionId": session_id} if session_id else {}
++    return await main._setup_streaming_session(payload, "alice", "ns", "question")
++
++
++@pytest.mark.asyncio
++async def test_owned_session_resumes_without_history(stores):
++    metadata, manager = stores
++    assert await setup("mine") == ("mine", None)
++    metadata.validate_ownership.assert_awaited_once_with("alice", "mine")
++    metadata.create.assert_not_awaited()
++
++
++@pytest.mark.asyncio
++async def test_unowned_session_gets_a_new_server_issued_id(stores):
++    metadata, manager = stores
++    metadata.validate_ownership.return_value = False
++    assert await setup("victim") == ("server-issued", None)
++    assert "session_id" not in metadata.create.await_args.kwargs
++    assert manager.create_or_resume.await_args.kwargs["session_id"] == "server-issued"
++
++
++@pytest.mark.asyncio
++async def test_failed_ownership_check_drops_the_client_id(stores):
++    metadata, manager = stores
++    metadata.validate_ownership.side_effect = RuntimeError("ddb down")
++    assert await setup("victim") == ("generated", None)
++    assert manager.create_or_resume.await_args.kwargs["session_id"] is None
++
++
++@pytest.mark.asyncio
++async def test_failed_create_after_rejection_does_not_reuse_the_client_id(stores):
++    metadata, manager = stores
++    metadata.validate_ownership.return_value = False
++    metadata.create.side_effect = RuntimeError("ddb down")
++    assert await setup("victim") == ("generated", None)
++
++
++@pytest.mark.asyncio
++async def test_new_session_is_created_server_side(stores):
++    metadata, _ = stores
++    assert await setup(None) == ("server-issued", None)
+diff --git a/packages/mcp-proxy/src/index.ts b/packages/mcp-proxy/src/index.ts
+index 2a5dd21..39cccef 100644
+--- a/packages/mcp-proxy/src/index.ts
++++ b/packages/mcp-proxy/src/index.ts
+@@ -34,15 +34,24 @@ export function findUvx(): string | null {
+  * `mcp>=1.30.0,<2` itself (the v2 SDK removed the `request_ctx` API it uses),
+  * so the SDK version is resolved by mcp-proxy and not pinned here.
+  */
+-export function buildProxyArgs(token: string, runtimeUrl: string): string[] {
++export function buildProxyArgs(runtimeUrl: string): string[] {
+   return [
+     "mcp-proxy==0.13.3",
+     "--transport", "streamablehttp",
+-    "--headers", "Authorization", `Bearer ${token}`,
+     runtimeUrl,
+   ];
+ }
+ 
++/**
++ * Team Context: mcp-proxy sends `Authorization: Bearer $API_ACCESS_TOKEN` in
++ * client mode, so the token travels in the child's environment, which only the
++ * same OS user can read, rather than in its command line, which every local
++ * user can see in the process list.
++ */
++export function buildProxyEnv(token: string, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
++  return { ...env, API_ACCESS_TOKEN: token };
++}
++
+ export function buildPath(): string {
+   const home = homedir();
+   const extra = [
+@@ -78,8 +87,9 @@ async function main(): Promise<void> {
+     process.exit(1);
+   }
+ 
+-  const child = spawn(uvxPath, buildProxyArgs(token, config.runtimeUrl), {
++  const child = spawn(uvxPath, buildProxyArgs(config.runtimeUrl), {
+     stdio: "inherit",
++    env: buildProxyEnv(token),
+   });
+ 
+   child.on("exit", (code) => process.exit(code ?? 1));
+diff --git a/packages/mcp-proxy/tests/index.test.ts b/packages/mcp-proxy/tests/index.test.ts
+index d11514a..d5b8513 100644
+--- a/packages/mcp-proxy/tests/index.test.ts
++++ b/packages/mcp-proxy/tests/index.test.ts
+@@ -14,7 +14,7 @@ vi.mock("../src/auth.js", () => ({ getToken: vi.fn() }));
+ vi.mock("../src/config.js", () => ({ resolveConfig: vi.fn() }));
+ vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
+ 
+-const { findUvx, buildPath, buildProxyArgs } = await import("../src/index.js");
++const { findUvx, buildPath, buildProxyArgs, buildProxyEnv } = await import("../src/index.js");
+ 
+ describe("findUvx", () => {
+   beforeEach(() => existsSyncMock.mockReset());
+@@ -94,16 +94,19 @@ describe("buildPath", () => {
+ });
+ 
+ describe("buildProxyArgs", () => {
+-  it("runs mcp-proxy 0.13.3 over streamablehttp with the bearer header", () => {
+-    expect(buildProxyArgs("tok", "https://rt.example/mcp")).toEqual([
++  it("runs mcp-proxy 0.13.3 over streamablehttp without the token on the command line", () => {
++    expect(buildProxyArgs("https://rt.example/mcp")).toEqual([
+       "mcp-proxy==0.13.3",
+       "--transport", "streamablehttp",
+-      "--headers", "Authorization", "Bearer tok",
+       "https://rt.example/mcp",
+     ]);
+   });
+ 
++  it("passes the token in the child's environment and keeps the rest", () => {
++    expect(buildProxyEnv("tok", { PATH: "/bin", API_ACCESS_TOKEN: "stale" })).toEqual({ PATH: "/bin", API_ACCESS_TOKEN: "tok" });
++  });
++
+   it("leaves the mcp SDK version to mcp-proxy instead of pinning it", () => {
+-    expect(buildProxyArgs("tok", "https://rt.example/mcp")).not.toContain("--with");
++    expect(buildProxyArgs("https://rt.example/mcp")).not.toContain("--with");
+   });
+ });
