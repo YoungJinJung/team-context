@@ -56,9 +56,16 @@ def test_session_namespace_is_separate():
 
 def test_graph_previews_use_fixed_urls_and_bearer():
     team = '12345678-1234-1234-1234-123456789abc'
-    for fn, expected in [(lambda: teams_preview.teams('token'), 'https://graph.microsoft.com/v1.0/me/joinedTeams'), (lambda: teams_preview.channels('token', team), 'https://graph.microsoft.com/v1.0/teams/' + team + '/channels?$select=id,displayName')]:
-        with patch('auth.teams_preview.open_url', return_value=Response(b'{"value":[{"id":"id","displayName":"name","secret":"ignored"}]}')) as send:
-            assert fn() == [{'id': 'id', 'name': 'name'}]
+    previews = [
+        (lambda: teams_preview.teams('token'), 'https://graph.microsoft.com/v1.0/me/joinedTeams', {}),
+        (lambda: teams_preview.channels('token', team),
+         'https://graph.microsoft.com/v1.0/teams/' + team + '/channels?$select=id,displayName,membershipType',
+         {'standard': True}),
+    ]
+    body = b'{"value":[{"id":"id","displayName":"name","secret":"ignored","membershipType":"standard"}]}'
+    for fn, expected, extra in previews:
+        with patch('auth.teams_preview.open_url', return_value=Response(body)) as send:
+            assert fn() == [{'id': 'id', 'name': 'name', **extra}]
         req = send.call_args.args[0]
         assert req.full_url == expected and req.get_header('Authorization') == 'Bearer token'
         assert req.get_header('Accept') == 'application/json'
@@ -115,7 +122,8 @@ def test_graph_preview_follows_continuation_with_original_query_and_token(team_i
     ]
     with patch('auth.teams_preview.open_url', side_effect=[Response(json.dumps(page).encode()) for page in pages]) as send:
         result = teams_preview.teams('token') if team_id is None else teams_preview.channels('token', team_id)
-    assert result == [{'id': 'first', 'name': 'First'}, {'id': 'second', 'name': 'Second'}]
+    extra = {} if team_id is None else {'standard': False}
+    assert result == [{'id': 'first', 'name': 'First', **extra}, {'id': 'second', 'name': 'Second', **extra}]
     request = send.call_args.args[0]
     assert request.full_url == next_url
     assert request.get_header('Authorization') == 'Bearer token'
@@ -159,3 +167,82 @@ def test_graph_preview_fails_when_tenth_page_has_continuation():
         with pytest.raises(ValueError, match='^Teams preview exceeds 10 pages$'):
             teams_preview.teams('token')
     assert send.call_count == 10
+
+
+def test_message_preview_permission_is_opt_in(monkeypatch):
+    env = 'TEAMS_ENABLE_MESSAGE_PREVIEW'
+    auth = teams.Authorization('client', 'http://127.0.0.1/callback')
+    with patch('auth.teams._token', return_value={}) as token:
+        monkeypatch.setenv(env, 'true')
+        assert parse_qs(urlparse(auth.url()).query)['scope'] == [teams.SCOPES]
+        teams.refresh('client', 'refresh')
+        assert token.call_args.args[0]['scope'] == teams.SCOPES
+
+        monkeypatch.setenv(env, '1')
+        expected = teams.SCOPES + ' https://graph.microsoft.com/ChannelMessage.Read.All'
+        assert parse_qs(urlparse(auth.url()).query)['scope'] == [expected]
+        teams.refresh('client', 'refresh')
+        assert token.call_args.args[0]['scope'] == expected
+
+
+TEAM_ID = '01234567-89ab-cdef-0123-456789abcdef'
+CHANNEL_ID = '19:abc@thread.tacv2'
+
+
+def test_standard_channel_message_previews_strip_markup_and_skip_non_messages():
+    normal = {'messageType': 'message', 'deletedDateTime': None}
+    page = [
+        {**normal, 'body': {'contentType': 'html', 'content': '<p>Hi &amp; welcome</p><img src="ignored">'}},
+        {**normal, 'body': {'contentType': 'text', 'content': 'a' * 2001}},
+        {**normal, 'deletedDateTime': 'deleted'},
+        {'messageType': 'systemEventMessage'},
+        {**normal, 'body': {'contentType': 'text', 'content': '  '}},
+        *[{**normal, 'deletedDateTime': 'deleted'}] * 15,
+        {**normal, 'body': {'contentType': 'text', 'content': 'beyond 20'}},
+    ]
+    responses = [
+        {'id': CHANNEL_ID, 'membershipType': 'standard'},
+        {'value': page, '@odata.nextLink': 'unused'},
+    ]
+    with patch('auth.teams_preview.open_url', side_effect=[Response(json.dumps(page).encode()) for page in responses]) as send:
+        assert teams_preview.messages('token', TEAM_ID, CHANNEL_ID) == [
+            {'text': 'Hi & welcome'}, {'text': 'a' * 2000},
+        ]
+    metadata, listing = [call.args[0] for call in send.call_args_list]
+    base = f'https://graph.microsoft.com/v1.0/teams/{TEAM_ID}/channels/19%3Aabc%40thread.tacv2'
+    assert metadata.full_url == base + '?$select=id,membershipType'
+    assert listing.full_url == base + '/messages?$top=20'
+    assert all(request.get_header('Authorization') == 'Bearer token' for request in (metadata, listing))
+
+
+@pytest.mark.parametrize('channel', [
+    [], {'id': CHANNEL_ID, 'membershipType': 'private'},
+    {'id': CHANNEL_ID, 'membershipType': 'shared'},
+    {'id': 'another-channel', 'membershipType': 'standard'},
+])
+def test_messages_require_requested_standard_channel(channel):
+    with patch('auth.teams_preview.open_url', return_value=Response(json.dumps(channel).encode())) as send:
+        with pytest.raises(ValueError, match='^Standard channel required$'):
+            teams_preview.messages('token', TEAM_ID, CHANNEL_ID)
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize('channel_id', ['', '..', 'a/b', 'a%2Fb', 'a?q', 'a#b', ' a', None, 'a' * 257])
+def test_invalid_channel_ids_never_call_graph(channel_id):
+    with patch('auth.teams_preview.open_url') as send:
+        with pytest.raises(ValueError, match='^Invalid channel ID$'):
+            teams_preview.messages('token', TEAM_ID, channel_id)
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize('page', [
+    [], {'value': {}}, {'value': [None]},
+    {'value': [{'messageType': 'message', 'body': {'contentType': 'html', 'content': None}}]},
+    {'value': [{'messageType': 'message', 'body': {'contentType': 'unknown', 'content': 'text'}}]},
+])
+def test_messages_fail_on_malformed_graph_responses(page):
+    channel = {'id': CHANNEL_ID, 'membershipType': 'standard'}
+    responses = [Response(json.dumps(payload).encode()) for payload in (channel, page)]
+    with patch('auth.teams_preview.open_url', side_effect=responses):
+        with pytest.raises(ValueError, match='^Invalid Graph'):
+            teams_preview.messages('token', TEAM_ID, CHANNEL_ID)

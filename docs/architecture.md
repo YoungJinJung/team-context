@@ -40,7 +40,7 @@ COA의 권한 기능을 설치하는 것만으로 GitHub, GitLab, Jira, Confluen
 | GitLab.com 비공개 MR | 로컬 실험 | OAuth PKCE, 프로젝트 ID별 스냅샷, 조회자의 토큰으로 프로젝트·원본 재검증. 실제 조직 데이터를 AWS Emulator에 넣지 않음. |
 | GitHub.com 비공개 PR | 로컬 실험 | GitHub App 사용자 OAuth, 저장소 ID별 스냅샷, 조회자의 토큰으로 저장소·원본 재검증. 실제 조직 데이터를 AWS Emulator에 넣지 않음. |
 | MCP | 로컬 구현 | stdio로 공개 PR/MR 검색과 출처 반환. 비공개 자료와 다중 사용자 인증은 미구현. |
-| Linear · Microsoft Teams | 미리보기 | Linear 팀·이슈, Teams 팀·채널(요청당 최대 10페이지). 이슈 저장 및 Teams 메시지 수집은 미구현. |
+| Linear · Microsoft Teams | 미리보기 | Linear 팀·이슈, Teams 팀·채널 및 선택한 표준 채널의 첫 메시지 페이지(옵션). 이슈 저장 및 Teams 메시지 동기화는 미구현. |
 | Jira · Confluence | 미리보기 | Atlassian OAuth로 사이트와 부여된 제품 범위를 확인. 문서·티켓 수집과 개별 항목 권한 검증은 미구현. |
 | 자체 호스팅 | 미구현 | GitHub Enterprise·자체 호스팅 GitLab 지원 예정. |
 | 인증·접근 | 로컬 실험 | 공급자별 세션과 로컬 토큰 저장. 운영용 사용자/테넌트 격리, 중앙 감사, 자동 권한·삭제 전파는 미구현. |

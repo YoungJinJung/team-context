@@ -23,7 +23,7 @@ An experimental [COA runtime gateway restriction patch](docs/coa-runtime-lockdow
 | GitHub.com | Collect and search public pull requests. Use a GitHub App to collect private PRs and recheck the requester’s access and original content when searching. | Collect source files; automatically synchronize deletions and permission changes. |
 | GitLab.com | Collect and search public merge requests. Use OAuth to collect private merge requests and recheck the requester's access and the original content when searching. | Collect source files; automatically synchronize deletions and permission changes. |
 | Linear | Connect with OAuth and preview teams and issues. | Store or synchronize issues. |
-| Microsoft Teams | Connect with Microsoft Entra OAuth and preview teams and channels (up to 10 pages per request). | Collect chat or channel messages. |
+| Microsoft Teams | Connect with Microsoft Entra OAuth and preview teams and channels (up to 10 pages per request). Optionally preview messages from a selected standard channel. | Synchronize channel messages and replies, or collect chats. |
 | Jira and Confluence | Connect with Atlassian OAuth and preview accessible sites and granted product scopes. | Collect or synchronize tickets and documents. |
 | GitHub Enterprise and self-hosted GitLab | Planned. | Trusted host configuration and connector support. |
 
@@ -91,6 +91,8 @@ For GitHub and Atlassian, `GITHUB_APP_SECRET_ID` and `ATLASSIAN_APP_SECRET_ID` r
 ```sh
 uv run --no-sync python -c 'from auth.vault import create; print(create({"client_secret":"fake-local-secret"}))'
 ```
+
+For Teams message previews in a test tenant, set `TEAMS_ENABLE_MESSAGE_PREVIEW=1` on the server and configure the delegated `ChannelMessage.Read.All` permission on the Entra app. Grant consent according to the tenant policy, then reconnect Teams if you already have a session. The preview checks that the selected channel is standard and displays up to 20 top-level messages from its first page. Message bodies are returned as plain text for display and are never persisted. See [Microsoft Graph channel message permissions](https://learn.microsoft.com/en-us/graph/api/channel-list-messages#permissions).
 
 A GitHub App user token is limited by both the app installation and the user’s permissions. The Teams list does not include host teams for shared channels unless the user is a direct member.
 
