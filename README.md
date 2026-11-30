@@ -115,7 +115,14 @@ uv run --no-sync python -m scripts.private_snapshots list --provider github
 uv run --no-sync python -m scripts.private_snapshots remove 123 --provider github --confirm
 ```
 
-This command is for an operator with access to the local emulator. It is not a multi-user administration or retention policy. Public-source deletion preserves records whose visibility is private or unknown.
+A local emulator operator can preview snapshots older than a chosen retention period using their S3 last-modified time. Specify the provider explicitly. Stop the app and any other snapshot writers before running with `--confirm`, since a byte-identical recollection can retain the same ETag. Rerunning after an interrupted cleanup lists only the remaining candidates.
+
+```sh
+uv run --no-sync python -m scripts.private_snapshots prune --provider github --older-than-days 30
+uv run --no-sync python -m scripts.private_snapshots prune --provider github --older-than-days 30 --confirm
+```
+
+Pruning applies the local age threshold regardless of current provider access. It does not run on a schedule. Public-source deletion preserves records whose visibility is private or unknown.
 
 ## Development and testing
 

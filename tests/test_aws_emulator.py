@@ -610,3 +610,48 @@ def test_link_completion_is_bound_to_identity_and_uses_kms_secrets():
         except ClientError: pass
         db.delete_table(TableName=table)
         kms.schedule_key_deletion(KeyId=key,PendingWindowInDays=7)
+
+
+def test_private_snapshot_prune_in_isolated_bucket(monkeypatch, capsys):
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+
+    from botocore.exceptions import ClientError
+
+    from scripts import private_snapshots
+
+    s3, _ = clients()
+    bucket = f'team-context-prune-{uuid4().hex}'
+    expired = 'private/github/101.json'
+    refreshed = 'private/gitlab/102.json'
+    preserved = [refreshed, 'private/gitlab/101.json', 'public.json']
+    keys = [expired, *preserved]
+    s3.create_bucket(Bucket=bucket)
+    try:
+        for key in keys:
+            s3.put_object(Bucket=bucket, Key=key, Body=b'old')
+        previous_etag = s3.head_object(Bucket=bucket, Key=refreshed)['ETag']
+        s3.put_object(Bucket=bucket, Key=refreshed, Body=b'new')
+        with pytest.raises(ClientError) as error:
+            s3.delete_object(Bucket=bucket, Key=refreshed, IfMatch=previous_etag)
+        assert error.value.response['ResponseMetadata']['HTTPStatusCode'] == 412
+
+        cutoff = s3.head_object(Bucket=bucket, Key=expired)['LastModified'] + timedelta(seconds=1)
+
+        class FutureClock:
+            @staticmethod
+            def now(tz):
+                return cutoff.astimezone(tz) + timedelta(days=30)
+
+        # Use the real listing and delete operation with a controlled retention cutoff.
+        monkeypatch.setattr(private_snapshots, 'BUCKET', bucket)
+        monkeypatch.setattr(private_snapshots, 'datetime', FutureClock)
+        private_snapshots.prune(30, 'github')
+        assert capsys.readouterr().out == '101\n'
+        private_snapshots.prune(30, 'github', confirm=True)
+        remaining = {obj['Key'] for obj in s3.list_objects_v2(Bucket=bucket)['Contents']}
+        assert remaining == set(preserved)
+    finally:
+        for key in keys:
+            s3.delete_object(Bucket=bucket, Key=key)
+        s3.delete_bucket(Bucket=bucket)
