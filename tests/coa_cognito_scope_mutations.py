@@ -22,6 +22,8 @@ MUTATIONS = {
     'email_in_id_token_only': (ACCESS, 'accessTokenGeneration', 'idTokenGeneration'),
     'web_update_drops_scope': (WEB, ', delegatedAccessToken(this.node).scope]', ']'),
     'web_update_resets_lifetime': (WEB, '            AccessTokenValidity: 15,\n', ''),
+    'classic_hosted_ui': (IDP, '      managedLoginVersion: cognito.ManagedLoginVersion.NEWER_MANAGED_LOGIN,\n', ''),
+    'mcp_client_without_branding': (IDP, ', ["McpLoginBranding", this.mcpClient]', ''),
 }
 
 
