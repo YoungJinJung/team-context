@@ -1,0 +1,971 @@
+diff --git a/infra/lib/stacks/services/serve-stack.ts b/infra/lib/stacks/services/serve-stack.ts
+index 65f8df9..d1fa6b2 100644
+--- a/infra/lib/stacks/services/serve-stack.ts
++++ b/infra/lib/stacks/services/serve-stack.ts
+@@ -3,7 +3,7 @@
+ 
+ import * as cdk from "aws-cdk-lib";
+ import * as bedrockagentcore from "aws-cdk-lib/aws-bedrockagentcore";
+-import { delegatedAccessTokenAuthorizer } from "./team-context-access-token";
++import { delegatedAccessToken, TEAM_CONTEXT_TOKEN_HEADER } from "./team-context-access-token";
+ import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
+ import * as ec2 from "aws-cdk-lib/aws-ec2";
+ import * as iam from "aws-cdk-lib/aws-iam";
+@@ -181,6 +181,7 @@ export class ServeStack extends SCLStack {
+       this,
+       `${ssmPrefix}/mcp-client-id`,
+     );
++    const accessToken = delegatedAccessToken(this.node);
+     // The JWT claim name carrying group membership — "cognito:groups" for
+     // Cognito, or the customer's configured claim (oidcSettings.groupClaim,
+     // default "groups") for direct OIDC. Read from SSM instead of hardcoding
+@@ -492,13 +493,12 @@ export class ServeStack extends SCLStack {
+         runtimeName,
+         agentRuntimeArtifact:
+           bedrockagentcore.AgentRuntimeArtifact.fromImageUri(imageUri),
+-        // Team Context: only delegated access tokens from the web app or MCP
+-        // client reach the Context Manager; ID tokens are rejected.
+-        authorizerConfiguration: delegatedAccessTokenAuthorizer(
+-          this.node,
+-          issuerUrl,
+-          [clientId, mcpClientId],
+-        ),
++        // Team Context: IAM authorization, and the resource policy below lets
++        // only the gateway's role invoke. The gateway checks the delegated
++        // access token on entry and forwards it in TEAM_CONTEXT_TOKEN_HEADER,
++        // where the Context Manager verifies it again.
++        authorizerConfiguration:
++          bedrockagentcore.RuntimeAuthorizerConfiguration.usingIAM(),
+         // Defense-in-depth: even though NetworkStack pins the VPC's
+         // AZs to AgentCore-supported ones, filter again here so an
+         // imported VPC (or a future regression) can't sneak an
+@@ -515,13 +515,20 @@ export class ServeStack extends SCLStack {
+             },
+             securityGroups: [agentCoreSg],
+           }),
++        // An IAM runtime cannot allowlist Authorization (it holds the gateway's
++        // SigV4 signature); the user's token travels in a custom header.
+         requestHeaderConfiguration: {
+-          allowlistedHeaders: ["Authorization"],
++          allowlistedHeaders: [TEAM_CONTEXT_TOKEN_HEADER],
+         },
+         environmentVariables: {
+           ...brandEnv(this.node),
+           ENVIRONMENT: (this.node.tryGetContext("env") as string) ?? "dev",
+           SSM_PREFIX: ssmPrefix,
++          // Team Context: what the forwarded user token must match.
++          TEAM_CONTEXT_ISSUER: issuerUrl,
++          TEAM_CONTEXT_AUDIENCE: accessToken.resourceUrl,
++          TEAM_CONTEXT_SCOPE: accessToken.scope,
++          TEAM_CONTEXT_CLIENT_IDS: `${clientId},${mcpClientId}`,
+           LOG_LEVEL: "INFO",
+           AWS_REGION: region,
+           NEPTUNE_ENDPOINT: props.neptuneEndpoint,
+@@ -755,17 +762,33 @@ export class ServeStack extends SCLStack {
+           throw new Error("team_context_gateway_arn must identify a gateway in this account and region");
+         }
+       }
+-      const cfnRuntime = runtime.node.defaultChild;
+-      if (!(cfnRuntime instanceof cdk.CfnResource)) {
+-        throw new Error("Cannot restrict the Context Manager runtime");
+-      }
+-      cfnRuntime.addPropertyOverride(
+-        "AuthorizerConfiguration.CustomJWTAuthorizer.AllowedWorkloadConfiguration",
+-        { HostingEnvironments: [{ Arn: gatewayArn }] },
++      // Only the gateway's role may invoke the runtime: allow it, and deny every
++      // other principal, administrators included. The role is created by the
++      // gateway stack, which trusts only gateways with its name prefix.
++      const gatewayRoleArn = `arn:${this.partition}:iam::${account}:role/${this.prefixed("team-context-gateway")}`;
++      const invokeActions = ["bedrock-agentcore:InvokeAgentRuntime*"];
++      new bedrockagentcore.CfnResourcePolicy(this, "TeamContextRuntimePolicy", {
++        resourceArn: runtime.agentRuntimeArn,
++        policy: this.toJsonString({
++          Version: "2012-10-17",
++          Statement: [
++            { Sid: "AllowTeamContextGateway", Effect: "Allow", Principal: { AWS: gatewayRoleArn },
++              Action: invokeActions, Resource: runtime.agentRuntimeArn },
++            { Sid: "DenyOtherPrincipals", Effect: "Deny", Principal: { AWS: "*" },
++              Action: invokeActions, Resource: runtime.agentRuntimeArn,
++              Condition: { ArnNotEquals: { "aws:PrincipalArn": gatewayRoleArn } } },
++          ],
++        }),
++      });
++      iam.Role.fromRoleArn(this, "TeamContextGatewayRole", gatewayRoleArn).addToPrincipalPolicy(
++        new iam.PolicyStatement({
++          actions: ["bedrock-agentcore:InvokeAgentRuntime"],
++          resources: [runtime.agentRuntimeArn, `${runtime.agentRuntimeArn}/runtime-endpoint/DEFAULT`],
++        }),
+       );
+ 
+-      // Team Context: the gateway's Context Manager target forwards the caller's
+-      // delegated access token unchanged, so the runtime sees the user's identity.
++      // Team Context: the gateway calls the runtime with its role; the caller's
++      // token reaches the runtime only in TEAM_CONTEXT_TOKEN_HEADER.
+       const gatewayTarget = this.node.tryGetContext("team_context_gateway_target");
+       if (typeof gatewayTarget !== "string" || !/^(?:[0-9a-zA-Z]-?){1,100}$/.test(gatewayTarget)) {
+         throw new Error("team_context_gateway_target must be a gateway target name");
+@@ -773,11 +796,11 @@ export class ServeStack extends SCLStack {
+       new bedrockagentcore.CfnGatewayTarget(this, "TeamContextGatewayTarget", {
+         gatewayIdentifier: gatewayMatch[4],
+         name: gatewayTarget,
+-        description: "Team Context: Context Manager runtime with caller JWT passthrough",
++        description: "Team Context: Context Manager runtime invoked with the gateway role",
+         targetConfiguration: {
+           http: { agentcoreRuntime: { arn: runtime.agentRuntimeArn, qualifier: "DEFAULT" } },
+         },
+-        credentialProviderConfigurations: [{ credentialProviderType: "JWT_PASSTHROUGH" }],
++        credentialProviderConfigurations: [{ credentialProviderType: "GATEWAY_IAM_ROLE" }],
+       });
+ 
+       // Grant runtime access to Memory (short-term read/write for session history)
+diff --git a/infra/lib/stacks/services/team-context-access-token.ts b/infra/lib/stacks/services/team-context-access-token.ts
+index eadc5b0..82b625b 100644
+--- a/infra/lib/stacks/services/team-context-access-token.ts
++++ b/infra/lib/stacks/services/team-context-access-token.ts
+@@ -5,6 +5,14 @@ import { Node } from "constructs";
+ const RESOURCE_URL = /^https:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(\/[A-Za-z0-9._~-]+)*\/?$/;
+ const SCOPE = /^[A-Za-z0-9._~:/-]{1,256}$/;
+ 
++/**
++ * Header that carries the caller's delegated access token to the Context
++ * Manager. Its runtime uses IAM authorization, so `Authorization` holds the
++ * gateway's SigV4 signature; AgentCore forwards only custom headers with this
++ * prefix. The Context Manager verifies the token in full.
++ */
++export const TEAM_CONTEXT_TOKEN_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Team-Context-Token";
++
+ /**
+  * Cognito pre token generation (V2) handler. COA grants are keyed by the
+  * token's email, so copy the email into the access token only when Cognito
+diff --git a/infra/lib/stacks/services/team-context-gateway-stack.ts b/infra/lib/stacks/services/team-context-gateway-stack.ts
+index 074f6ca..d175d68 100644
+--- a/infra/lib/stacks/services/team-context-gateway-stack.ts
++++ b/infra/lib/stacks/services/team-context-gateway-stack.ts
+@@ -15,7 +15,8 @@ import { delegatedAccessToken } from "./team-context-access-token";
+  *
+  * Its ARN is only known after deployment, and the services need it at synth
+  * time (`team_context_gateway_arn`), so it is deployed before them. The serve
+- * stack adds the Context Manager target, which passes the caller's JWT through.
++ * stack adds the Context Manager target, which calls the runtime with this
++ * stack's role, and grants that role the invoke permission.
+  */
+ export class TeamContextGatewayStack extends SCLStack {
+   public readonly gatewayArn: string;
+@@ -26,21 +27,25 @@ export class TeamContextGatewayStack extends SCLStack {
+     const accessToken = delegatedAccessToken(this.node);
+     const parameter = (name: string) => ssm.StringParameter.valueForStringParameter(this, `${ssmPrefix}/${name}`);
+ 
+-    // The gateway only forwards the caller's token (JWT_PASSTHROUGH), so its
+-    // role needs no permissions of its own.
++    // The runtime's resource policy admits only this role, so only gateways
++    // that can assume it reach the Context Manager. A gateway ID is its name
++    // plus a random suffix, unknown until creation, so trust the name prefix.
++    // Operators must also limit iam:PassRole on this role to the deployer, so
++    // no one else can attach it to a gateway with the same prefix.
++    const gatewayName = this.prefixed("team-context-gateway");
+     const role = new iam.Role(this, "GatewayRole", {
+-      roleName: this.prefixed("team-context-gateway"),
+-      description: "Team Context gateway role; forwards caller JWTs and holds no permissions",
++      roleName: gatewayName,
++      description: "Team Context gateway role; the serve stack grants it invoke on the Context Manager runtime",
+       assumedBy: new iam.ServicePrincipal("bedrock-agentcore.amazonaws.com", {
+         conditions: {
+           StringEquals: { "aws:SourceAccount": this.account },
+-          ArnLike: { "aws:SourceArn": `arn:${this.partition}:bedrock-agentcore:${this.region}:${this.account}:gateway/*` },
++          ArnLike: { "aws:SourceArn": `arn:${this.partition}:bedrock-agentcore:${this.region}:${this.account}:gateway/${gatewayName}-*` },
+         },
+       }),
+     });
+ 
+     const gateway = new bedrockagentcore.CfnGateway(this, "Gateway", {
+-      name: this.prefixed("team-context-gateway"),
++      name: gatewayName,
+       description: "Team Context: accepts only delegated access tokens for the Context Manager",
+       authorizerType: "CUSTOM_JWT",
+       authorizerConfiguration: {
+diff --git a/infra/test/services/serve-stack.test.ts b/infra/test/services/serve-stack.test.ts
+index 528ffe2..32c5e7d 100644
+--- a/infra/test/services/serve-stack.test.ts
++++ b/infra/test/services/serve-stack.test.ts
+@@ -72,22 +72,23 @@ function createStack(contextOverrides: Record<string, unknown> = {}, withEnv = t
+ }
+ 
+ describe("ServeStack - delegated access tokens", () => {
+-  it("accepts only resource-bound access tokens from the web and MCP clients", () => {
++  it("uses IAM authorization and gives the Context Manager the token rule to verify", () => {
+     const template = createStack();
+     const runtime = Object.values(template.findResources("AWS::BedrockAgentCore::Runtime"))[0];
+-    const authorizer = runtime.Properties.AuthorizerConfiguration.CustomJWTAuthorizer;
+-    expect(authorizer.AllowedAudience).toEqual([BASE_CONTEXT.team_context_resource_url]);
+-    expect(authorizer.AllowedScopes).toEqual([BASE_CONTEXT.team_context_scope]);
+-    expect(authorizer.CustomClaims).toEqual([
+-      {
+-        InboundTokenClaimName: "token_use",
+-        InboundTokenClaimValueType: "STRING",
+-        AuthorizingClaimMatchValue: { ClaimMatchOperator: "EQUALS", ClaimMatchValue: { MatchValueString: "access" } },
+-      },
+-    ]);
++    expect(runtime.Properties.AuthorizerConfiguration?.CustomJWTAuthorizer).toBeUndefined();
++    expect(runtime.Properties.RequestHeaderConfiguration).toEqual({
++      RequestHeaderAllowlist: ["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Team-Context-Token"],
++    });
++    const env = runtime.Properties.EnvironmentVariables;
+     const parameters = template.toJSON().Parameters;
+-    expect(authorizer.AllowedClients.map((client: { Ref: string }) => parameters[client.Ref].Default)).toEqual([
++    const ssm = (value: { Ref: string }) => parameters[value.Ref].Default;
++    expect(env.TEAM_CONTEXT_AUDIENCE).toBe(BASE_CONTEXT.team_context_resource_url);
++    expect(env.TEAM_CONTEXT_SCOPE).toBe(BASE_CONTEXT.team_context_scope);
++    expect(ssm(env.TEAM_CONTEXT_ISSUER)).toBe(`/${DEFAULT_RESOURCE_PREFIX}/issuer`);
++    const [first, separator, second] = env.TEAM_CONTEXT_CLIENT_IDS["Fn::Join"][1];
++    expect([ssm(first), separator, ssm(second)]).toEqual([
+       `/${DEFAULT_RESOURCE_PREFIX}/userpool-client-id`,
++      ",",
+       `/${DEFAULT_RESOURCE_PREFIX}/mcp-client-id`,
+     ]);
+   });
+@@ -103,7 +104,7 @@ describe("ServeStack - delegated access tokens", () => {
+ });
+ 
+ describe("ServeStack - gateway target", () => {
+-  it("routes the gateway's Context Manager target to the runtime with caller JWT passthrough", () => {
++  it("routes the gateway's Context Manager target to the runtime with the gateway role", () => {
+     const template = createStack();
+     const [runtime] = Object.keys(template.findResources("AWS::BedrockAgentCore::Runtime"));
+     const targets = Object.values(template.findResources("AWS::BedrockAgentCore::GatewayTarget"));
+@@ -116,7 +117,7 @@ describe("ServeStack - gateway target", () => {
+       },
+     });
+     expect(targets[0].Properties.CredentialProviderConfigurations).toEqual([
+-      { CredentialProviderType: "JWT_PASSTHROUGH" },
++      { CredentialProviderType: "GATEWAY_IAM_ROLE" },
+     ]);
+   });
+ 
+@@ -131,16 +132,38 @@ describe("ServeStack - gateway target", () => {
+ });
+ 
+ describe("ServeStack - gateway-only runtime", () => {
+-  it("restricts the runtime to the configured gateway", () => {
+-    createStack().hasResourceProperties("AWS::BedrockAgentCore::Runtime", {
+-      AuthorizerConfiguration: {
+-        CustomJWTAuthorizer: Match.objectLike({
+-          AllowedWorkloadConfiguration: Match.exact({
+-            HostingEnvironments: [{ Arn: BASE_CONTEXT.team_context_gateway_arn }],
+-          }),
+-        }),
++  const joined = (value: unknown) => JSON.stringify(value);
++
++  it("lets only the gateway role invoke the runtime", () => {
++    const template = createStack();
++    const [runtime] = Object.keys(template.findResources("AWS::BedrockAgentCore::Runtime"));
++    const runtimeArn = { "Fn::GetAtt": [runtime, "AgentRuntimeArn"] };
++    const policies = Object.values(template.findResources("AWS::BedrockAgentCore::ResourcePolicy"));
++    expect(policies).toHaveLength(1);
++    expect(policies[0].Properties.ResourceArn).toEqual(runtimeArn);
++    const document = joined(policies[0].Properties.Policy);
++    expect(document).toContain('\\"Sid\\":\\"AllowTeamContextGateway\\",\\"Effect\\":\\"Allow\\",\\"Principal\\":{\\"AWS\\":\\"arn:');
++    expect(document).toContain('\\"Sid\\":\\"DenyOtherPrincipals\\",\\"Effect\\":\\"Deny\\",\\"Principal\\":{\\"AWS\\":\\"*\\"}');
++    expect(document).toContain('\\"Condition\\":{\\"ArnNotEquals\\":{\\"aws:PrincipalArn\\":\\"arn:');
++    expect(document.split(`:role/${DEFAULT_RESOURCE_PREFIX}-${DEFAULT_ENV}-team-context-gateway`).length - 1).toBe(2);
++    expect(document.split('\\"Action\\":[\\"bedrock-agentcore:InvokeAgentRuntime*\\"]').length - 1).toBe(2);
++    expect(document).not.toContain("AllowedWorkloadConfiguration");
++  });
++
++  it("grants the gateway role only this runtime", () => {
++    const template = createStack();
++    const [runtime] = Object.keys(template.findResources("AWS::BedrockAgentCore::Runtime"));
++    const runtimeArn = { "Fn::GetAtt": [runtime, "AgentRuntimeArn"] };
++    const grants = Object.values(template.findResources("AWS::IAM::Policy")).filter((policy) =>
++      joined(policy.Properties.Roles).includes("team-context-gateway"));
++    expect(grants).toHaveLength(1);
++    expect(grants[0].Properties.PolicyDocument.Statement).toEqual([
++      {
++        Action: "bedrock-agentcore:InvokeAgentRuntime",
++        Effect: "Allow",
++        Resource: [runtimeArn, { "Fn::Join": ["", [runtimeArn, "/runtime-endpoint/DEFAULT"]] }],
+       },
+-    });
++    ]);
+   });
+ 
+   describe("environment-agnostic stack", () => {
+diff --git a/infra/test/services/team-context-gateway-stack.test.ts b/infra/test/services/team-context-gateway-stack.test.ts
+index 33bb207..8f28bf1 100644
+--- a/infra/test/services/team-context-gateway-stack.test.ts
++++ b/infra/test/services/team-context-gateway-stack.test.ts
+@@ -54,7 +54,7 @@ describe("TeamContextGatewayStack", () => {
+     expect(gateway.Properties.ProtocolType).toBeUndefined();
+   });
+ 
+-  it("gives the gateway a role limited to this account's gateways and no permissions", () => {
++  it("gives the gateway a role only gateways with its name can assume, and no permissions here", () => {
+     template.resourceCountIs("AWS::IAM::Policy", 0);
+     const role = Object.values(template.findResources("AWS::IAM::Role"))[0];
+     expect(role.Properties.ManagedPolicyArns).toBeUndefined();
+@@ -66,7 +66,7 @@ describe("TeamContextGatewayStack", () => {
+         Principal: { Service: "bedrock-agentcore.amazonaws.com" },
+         Condition: {
+           StringEquals: { "aws:SourceAccount": "123456789012" },
+-          ArnLike: { "aws:SourceArn": { "Fn::Join": ["", ["arn:", { Ref: "AWS::Partition" }, ":bedrock-agentcore:us-east-1:123456789012:gateway/*"]] } },
++          ArnLike: { "aws:SourceArn": { "Fn::Join": ["", ["arn:", { Ref: "AWS::Partition" }, ":bedrock-agentcore:us-east-1:123456789012:gateway/" + `${DEFAULT_RESOURCE_PREFIX}-${DEFAULT_ENV}-team-context-gateway-*`]] } },
+         },
+       },
+     ]);
+diff --git a/packages/context-manager/src/coa_serve/auth.py b/packages/context-manager/src/coa_serve/auth.py
+index 25c6c39..fb1210e 100644
+--- a/packages/context-manager/src/coa_serve/auth.py
++++ b/packages/context-manager/src/coa_serve/auth.py
+@@ -3,32 +3,66 @@
+ 
+ """JWT claims extraction for authenticated requests.
+ 
+-AgentCore validates the JWT (signature, expiry, client_id) before the
+-entrypoint runs. This module only decodes the payload to extract
+-user identity, no cryptographic verification needed.
+-
+-Requires `requestHeaderAllowlist: ["Authorization"]` on the AgentCore
+-Runtime so the original Bearer token is forwarded via context.request_headers.
++Team Context: the runtime uses IAM authorization and only the gateway's role may
++invoke it, so AgentCore no longer checks the user's token. The gateway forwards
++the caller's delegated access token in ``TOKEN_HEADER`` (``Authorization`` holds
++the gateway's SigV4 signature), and this module verifies it in full before any
++claim is used: signature, issuer, resource audience, expiry, ``token_use``, app
++client, scope and ``username``. A missing or invalid token yields no identity.
++
++Requires ``requestHeaderAllowlist: [TOKEN_HEADER]`` on the AgentCore Runtime so
++the header reaches ``context.request_headers``.
+ """
+ 
+ from __future__ import annotations
+ 
+ import os
+ from dataclasses import dataclass, field
++from functools import lru_cache
++from urllib.parse import urlparse
+ 
+-import jwt
+ import structlog
+-from coa_common.auth.token_authorizer import extract_groups_claim
++from coa_common.auth.factory import build_token_authorizer, is_cognito_issuer
++from coa_common.auth.token_authorizer import TokenAuthorizer, extract_groups_claim
+ 
+ logger = structlog.get_logger(__name__)
+ 
++TOKEN_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Team-Context-Token"
++
+ # IdP group claim name (mirrors the control-plane authorizer's GROUP_CLAIM_NAME).
+ _GROUP_CLAIM_NAME = os.environ.get("GROUP_CLAIM_NAME", "groups")
+ 
+ 
++@dataclass(frozen=True, slots=True)
++class _AccessTokenRule:
++    authorizer: TokenAuthorizer
++    clients: frozenset[str]
++    scope: str
++
++
++@lru_cache(maxsize=1)
++def _rule() -> _AccessTokenRule:
++    """Build the verifier from the runtime environment; raise if it is incomplete."""
++    issuer = os.environ.get("TEAM_CONTEXT_ISSUER", "")
++    audience = os.environ.get("TEAM_CONTEXT_AUDIENCE", "")
++    scope = os.environ.get("TEAM_CONTEXT_SCOPE", "")
++    clients = frozenset(c for c in os.environ.get("TEAM_CONTEXT_CLIENT_IDS", "").split(",") if c)
++    if not (issuer and audience and scope and clients):
++        raise ValueError("Team Context token verification is not configured")
++    # Passing the resource URL as client_id makes the authorizer require it in
++    # `aud`; its fallback to `client_id` can never equal an https URL.
++    # A Cognito authorizer rebuilds the issuer from the region, so take the
++    # region from the issuer itself rather than from the runtime's region.
++    region = (urlparse(issuer).hostname or "").split(".")[1] if is_cognito_issuer(issuer) else ""
++    authorizer = build_token_authorizer(
++        issuer=issuer, region=region, client_id=audience, group_claim_name=_GROUP_CLAIM_NAME,
++    )
++    return _AccessTokenRule(authorizer, clients, scope)
++
++
+ @dataclass(frozen=True, slots=True)
+ class TokenClaims:
+-    """Normalized identity claims extracted from a validated JWT."""
++    """Normalized identity claims extracted from a verified access token."""
+ 
+     user_id: str  # OIDC 'sub' claim — unique across all IdPs
+     email: str = ""  # 'email' claim when present (principal id for grants)
+@@ -36,43 +70,50 @@ class TokenClaims:
+ 
+     @classmethod
+     def from_request_context(cls, context) -> TokenClaims | None:
+-        """Extract claims from the AgentCore HTTP request context.
+-
+-        AgentCore passes allowlisted headers via context.request_headers (dict).
++        """Verify the forwarded user token from the AgentCore request context.
+ 
+-        Returns None if no Authorization header or missing 'sub' claim.
++        Returns None if the header is absent or the token fails verification.
+         """
+         if context is None:
+             return None
+         headers = getattr(context, "request_headers", None)
+         if not isinstance(headers, dict):
+             return None
+-        auth_header = headers.get("authorization", "") or headers.get("Authorization", "")
+-        return cls._from_auth_header(auth_header) if auth_header else None
++        wanted = TOKEN_HEADER.lower()
++        values = [v for k, v in headers.items() if isinstance(k, str) and k.lower() == wanted]
++        # One header, one token: a repeated header could pair two identities.
++        if len(values) != 1 or not isinstance(values[0], str):
++            return None
++        return cls._from_token(values[0])
+ 
+     @classmethod
+-    def _from_auth_header(cls, auth_header: str) -> TokenClaims | None:
+-        """Parse a Bearer token from an Authorization header value."""
+-        if not auth_header.startswith("Bearer "):
++    def _from_token(cls, token: str) -> TokenClaims | None:
++        """Verify a raw access token and return its identity claims."""
++        try:
++            rule = _rule()
++            claims = rule.authorizer.verify_claims("Bearer " + token)
++        except ValueError:
++            logger.warning("team_context_token_rejected", exc_info=True)
+             return None
+ 
+-        token = auth_header[7:]
+-        # Skip signature validation — AgentCore already verified the token.
+-        try:
+-            claims = jwt.decode(token, options={"verify_signature": False})
+-        except jwt.DecodeError:
+-            logger.warning("jwt_decode_failed", exc_info=True)
++        scopes = claims.get("scope")
++        if (
++            claims.get("token_use") != "access"
++            or claims.get("client_id") not in rule.clients
++            or not isinstance(scopes, str)
++            or rule.scope not in scopes.split()
++            or not isinstance(claims.get("username"), str)
++            or not claims["username"]
++        ):
++            # Log only the claim NAMES present (not values): the token can carry PII.
++            logger.warning("team_context_token_claims_rejected", present_claims=sorted(claims.keys()))
+             return None
+ 
+         sub = claims.get("sub")
+-        if not sub:
+-            # Log only the claim NAMES present (not values) — the decoded JWT
+-            # can contain email/phone/name/custom IdP attrs (PII). Names preserve
+-            # diagnostics without leaking PII into logs.
++        if not isinstance(sub, str) or not sub:
+             logger.warning("jwt_missing_sub", present_claims=sorted(claims.keys()))
+             return None
+-
++        email = claims.get("email")
+         # groups feed Cedar namespace authorization.
+         groups = extract_groups_claim(claims, _GROUP_CLAIM_NAME)
+-
+-        return cls(user_id=sub, email=str(claims.get("email", "")), groups=groups)
++        return cls(user_id=sub, email=email if isinstance(email, str) else "", groups=groups)
+diff --git a/packages/context-manager/src/coa_serve/identity.py b/packages/context-manager/src/coa_serve/identity.py
+index f6352ba..73c4ddb 100644
+--- a/packages/context-manager/src/coa_serve/identity.py
++++ b/packages/context-manager/src/coa_serve/identity.py
+@@ -7,18 +7,17 @@ Trust Model
+ -----------
+ There are two trusted sources of user identity, depending on the caller:
+ 
+-1. **JWT in Authorization header** (highest trust): AgentCore validates the JWT
+-   (signature, expiry, audience) before forwarding the request. We decode without
+-   signature check because AgentCore already did that. This gives us the 'sub'
+-   (user_id) and 'email' claims. The data-layer Lambda also forwards the original
+-   JWT when invoking via AgentCore, so JWT is always present for authenticated callers.
++1. **Verified Team Context token** (highest trust): the gateway forwards the
++   caller's delegated access token in a custom header, and ``auth.TokenClaims``
++   verifies it in full (signature, issuer, audience, expiry, client, scope) before
++   any claim is used. This gives us the 'sub' (user_id), 'email' and groups.
+ 
+ 2. **profile.userId** (fallback only): For any future internal caller that invokes
+    the runtime without forwarding a Bearer token. This path should NOT override
+    a validated JWT since the request body is attacker-controlled for direct callers.
+ 
+ Priority: JWT sub > JWT email > profile.userId. The JWT takes precedence because
+-it is cryptographically validated by AgentCore before the request reaches this code.
++``auth.TokenClaims`` has verified its signature before this code reads it.
+ The profile path is a fallback for edge cases where no JWT is forwarded.
+ """
+ 
+@@ -34,8 +33,7 @@ logger = structlog.get_logger(__name__)
+ def extract_jwt_identity(context) -> tuple[str, str, list[str]]:
+     """Extract user identity from the AgentCore request context.
+ 
+-    Returns (user_id, email, groups) from the JWT forwarded by AgentCore.
+-    AgentCore validates the token before forwarding, so we only decode.
++    Returns (user_id, email, groups) from the verified Team Context token.
+     Returns empty strings/list if context is None or extraction fails.
+     """
+     if not context:
+@@ -59,8 +57,7 @@ def resolve_user_id(payload: dict, jwt_user_id: str, jwt_email: str) -> str:
+     2. JWT email - fallback when sub is unavailable
+     3. profile.userId - fallback for internal callers without JWT forwarding
+ 
+-    This function does not validate tokens. Validation is performed by
+-    AgentCore Runtime before the request reaches this code.
++    This function does not validate tokens; ``auth.TokenClaims`` already did.
+     """
+     if jwt_user_id:
+         return jwt_user_id
+diff --git a/packages/context-manager/tests/unit/conftest.py b/packages/context-manager/tests/unit/conftest.py
+index fff0234..1568433 100644
+--- a/packages/context-manager/tests/unit/conftest.py
++++ b/packages/context-manager/tests/unit/conftest.py
+@@ -145,3 +145,14 @@ def graph_sources_on(monkeypatch):
+ def graph_sources_off(monkeypatch):
+     """Deploy-time graph-sources switch off (the default): serve behaves as main."""
+     monkeypatch.delenv(GRAPH_SOURCES_ENV, raising=False)
++
++
++import pytest  # noqa: E402
++
++from . import team_context_tokens  # noqa: E402
++
++
++@pytest.fixture(autouse=True)
++def _team_context_token_verifier(monkeypatch):
++    """Team Context: every test verifies forwarded tokens against a local key."""
++    team_context_tokens.install(monkeypatch)
+diff --git a/packages/context-manager/tests/unit/team_context_tokens.py b/packages/context-manager/tests/unit/team_context_tokens.py
+new file mode 100644
+index 0000000..98debcd
+--- /dev/null
++++ b/packages/context-manager/tests/unit/team_context_tokens.py
+@@ -0,0 +1,41 @@
++# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Team Context: sign delegated access tokens the runtime's verifier accepts."""
++import time
++from types import SimpleNamespace
++
++import jwt
++from coa_serve import auth
++from cryptography.hazmat.primitives.asymmetric import rsa
++
++ISSUER = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_teamctx"
++AUDIENCE = "https://team-context.example.test/api"
++SCOPE = "https://team-context.example.test/api/source.read"
++CLIENTS = ("web-client", "mcp-client")
++KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
++OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
++
++
++def install(monkeypatch):
++    """Configure the runtime verifier with this module's issuer and key."""
++    monkeypatch.setenv("TEAM_CONTEXT_ISSUER", ISSUER)
++    monkeypatch.setenv("TEAM_CONTEXT_AUDIENCE", AUDIENCE)
++    monkeypatch.setenv("TEAM_CONTEXT_SCOPE", SCOPE)
++    monkeypatch.setenv("TEAM_CONTEXT_CLIENT_IDS", ",".join(CLIENTS))
++    auth._rule.cache_clear()
++    monkeypatch.setattr(auth._rule().authorizer, "_get_public_key", lambda kid: KEY.public_key())
++
++
++def sign(key=KEY, headers=None, **claims):
++    """A valid delegated access token unless `claims` override or drop (None) a claim."""
++    now = int(time.time())
++    body = {"iss": ISSUER, "aud": AUDIENCE, "sub": "test-user", "username": "test-user", "token_use": "access",
++            "client_id": CLIENTS[0], "scope": "openid " + SCOPE, "iat": now, "exp": now + 600}
++    body.update(claims)
++    body = {k: v for k, v in body.items() if v is not None}
++    return jwt.encode(body, key, algorithm="RS256", headers={"kid": "k1", **(headers or {})})
++
++
++def user_context(**claims):
++    """A request context whose custom header carries a signed token."""
++    return SimpleNamespace(request_headers={auth.TOKEN_HEADER: sign(**claims)})
+diff --git a/packages/context-manager/tests/unit/test_auth.py b/packages/context-manager/tests/unit/test_auth.py
+index ea13514..f49e9c2 100644
+--- a/packages/context-manager/tests/unit/test_auth.py
++++ b/packages/context-manager/tests/unit/test_auth.py
+@@ -1,111 +1,76 @@
+ # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ # SPDX-License-Identifier: Apache-2.0
+ 
+-"""Unit tests for TokenClaims (auth.py)."""
++"""Team Context: TokenClaims verifies the forwarded delegated access token."""
+ 
+-from unittest.mock import MagicMock
++from types import SimpleNamespace
+ 
+-import jwt
+ import pytest
+-from coa_serve.auth import TokenClaims
++from coa_serve import auth
++from coa_serve.auth import TOKEN_HEADER, TokenClaims
++
++from .team_context_tokens import AUDIENCE, CLIENTS, OTHER_KEY, SCOPE, sign, user_context
+ 
+ pytestmark = pytest.mark.unit
+ 
+ 
+-def _make_token(claims: dict) -> str:
+-    """JWT signed with a throwaway key (the parser does not verify)."""
+-    return jwt.encode(claims, "secret", algorithm="HS256")
+-
+-
+-class TestTokenClaimsFromAuthHeader:
+-    """Tests for _from_auth_header (shared parsing logic)."""
+-
+-    def test_extracts_sub_from_valid_token(self):
+-        token = _make_token({"sub": "user-123", "email": "a@b.com"})
+-        claims = TokenClaims._from_auth_header(f"Bearer {token}")
+-        assert claims is not None
+-        assert claims.user_id == "user-123"
+-
+-    def test_returns_none_when_no_auth_header(self):
+-        assert TokenClaims._from_auth_header("") is None
+-
+-    def test_returns_none_when_not_bearer(self):
+-        assert TokenClaims._from_auth_header("Basic abc123") is None
+-
+-    def test_returns_none_when_sub_missing(self):
+-        token = _make_token({"email": "a@b.com"})
+-        assert TokenClaims._from_auth_header(f"Bearer {token}") is None
+-
+-    def test_handles_cognito_access_token(self):
+-        """Cognito access tokens have sub + client_id + username."""
+-        token = _make_token(
+-            {
+-                "sub": "e3345862-5061-7049-51c4-1498357d4c52",
+-                "client_id": "2scin4gj5kcpl11q3mn5akaal",
+-                "token_use": "access",
+-                "username": "e3345862-5061-7049-51c4-1498357d4c52",
+-            }
+-        )
+-        claims = TokenClaims._from_auth_header(f"Bearer {token}")
+-        assert claims is not None
+-        assert claims.user_id == "e3345862-5061-7049-51c4-1498357d4c52"
+-
+-    def test_handles_azure_ad_token(self):
+-        """Azure AD tokens have sub + oid + preferred_username."""
+-        token = _make_token(
+-            {
+-                "sub": "opaque-azure-sub",
+-                "oid": "azure-object-id",
+-                "preferred_username": "user@contoso.com",
+-            }
+-        )
+-        claims = TokenClaims._from_auth_header(f"Bearer {token}")
+-        assert claims is not None
+-        assert claims.user_id == "opaque-azure-sub"
+-
+-
+-class TestTokenClaimsFromRequestContext:
+-    """Tests for from_request_context (AgentCore HTTP path)."""
+-
+-    def test_extracts_from_request_headers_dict(self):
+-        token = _make_token({"sub": "user-abc", "email": "u@x.com"})
+-        ctx = MagicMock()
+-        ctx.request_headers = {"authorization": f"Bearer {token}"}
+-        claims = TokenClaims.from_request_context(ctx)
+-        assert claims is not None
+-        assert claims.user_id == "user-abc"
+-        assert claims.email == "u@x.com"
+-
+-    def test_extracts_from_request_headers_capitalized(self):
+-        token = _make_token({"sub": "user-cap"})
+-        ctx = MagicMock()
+-        ctx.request_headers = {"Authorization": f"Bearer {token}"}
+-        claims = TokenClaims.from_request_context(ctx)
+-        assert claims is not None
+-        assert claims.user_id == "user-cap"
+-
+-    def test_returns_none_when_context_is_none(self):
+-        assert TokenClaims.from_request_context(None) is None
+-
+-    def test_returns_none_when_no_auth_header_found(self):
+-        ctx = MagicMock()
+-        ctx.request_headers = {"content-type": "application/json"}
+-        assert TokenClaims.from_request_context(ctx) is None
+-
+-    def test_returns_none_when_request_headers_not_dict(self):
+-        ctx = MagicMock()
+-        ctx.request_headers = "not-a-dict"
+-        assert TokenClaims.from_request_context(ctx) is None
+-
+-    def test_returns_none_when_no_request_headers_attr(self):
+-        ctx = MagicMock(spec=[])
+-        assert TokenClaims.from_request_context(ctx) is None
+-
+-    def test_extracts_groups_from_jwt(self):
+-        token = _make_token({"sub": "user-g", "groups": ["admin", "viewer"]})
+-        ctx = MagicMock()
+-        ctx.request_headers = {"authorization": f"Bearer {token}"}
+-        claims = TokenClaims.from_request_context(ctx)
+-        assert claims is not None
+-        assert "admin" in claims.groups
+-        assert "viewer" in claims.groups
++def test_verified_token_yields_identity():
++    claims = TokenClaims.from_request_context(user_context(sub="user-abc", email="u@x.com", groups=["admin", "viewer"]))
++    assert claims == TokenClaims(user_id="user-abc", email="u@x.com", groups=["admin", "viewer"])
++
++
++def test_header_name_is_case_insensitive_and_mcp_client_is_accepted():
++    ctx = SimpleNamespace(request_headers={TOKEN_HEADER.lower(): sign(client_id=CLIENTS[1])})
++    assert TokenClaims.from_request_context(ctx).user_id == "test-user"
++
++
++@pytest.mark.parametrize("claims", [
++    {"key": OTHER_KEY},
++    {"iss": "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_other"},
++    {"aud": None},
++    {"aud": "https://other.example.test/api"},
++    {"aud": CLIENTS[0]},
++    {"exp": 1},
++    {"token_use": "id"},
++    {"token_use": None},
++    {"client_id": "other-client"},
++    {"client_id": None},
++    {"scope": "openid"},
++    {"scope": None},
++    {"scope": SCOPE + "x"},
++    {"username": None},
++    {"username": ""},
++    {"sub": None},
++    {"sub": ""},
++])
++def test_rejected_tokens_yield_no_identity(claims):
++    assert TokenClaims.from_request_context(SimpleNamespace(request_headers={TOKEN_HEADER: sign(**claims)})) is None
++
++
++def test_hs256_token_is_rejected():
++    import jwt
++    token = jwt.encode({"sub": "x", "aud": AUDIENCE}, "secret", algorithm="HS256", headers={"kid": "k1"})
++    assert TokenClaims.from_request_context(SimpleNamespace(request_headers={TOKEN_HEADER: token})) is None
++
++
++@pytest.mark.parametrize("headers", [
++    {},
++    {"Authorization": "Bearer " + sign()},
++    {TOKEN_HEADER: "Bearer " + sign()},
++    {TOKEN_HEADER: sign(), TOKEN_HEADER.lower(): sign(sub="other")},
++    {TOKEN_HEADER: 123},
++])
++def test_missing_misplaced_or_repeated_header_yields_no_identity(headers):
++    assert TokenClaims.from_request_context(SimpleNamespace(request_headers=headers)) is None
++
++
++@pytest.mark.parametrize("context", [None, SimpleNamespace(request_headers="not-a-dict"), SimpleNamespace()])
++def test_malformed_context_yields_no_identity(context):
++    assert TokenClaims.from_request_context(context) is None
++
++
++@pytest.mark.parametrize("unset", ["TEAM_CONTEXT_ISSUER", "TEAM_CONTEXT_AUDIENCE", "TEAM_CONTEXT_SCOPE", "TEAM_CONTEXT_CLIENT_IDS"])
++def test_unconfigured_verifier_rejects_everything(monkeypatch, unset):
++    monkeypatch.delenv(unset)
++    auth._rule.cache_clear()
++    assert TokenClaims.from_request_context(user_context()) is None
+diff --git a/packages/context-manager/tests/unit/test_jwt_subject_gate.py b/packages/context-manager/tests/unit/test_jwt_subject_gate.py
+index fe38c5e..f963377 100644
+--- a/packages/context-manager/tests/unit/test_jwt_subject_gate.py
++++ b/packages/context-manager/tests/unit/test_jwt_subject_gate.py
+@@ -8,10 +8,11 @@ import jwt
+ import pytest
+ from coa_serve import main
+ 
++from .team_context_tokens import user_context
++
+ 
+ def context_for(sub):
+-    token = jwt.encode({"sub": sub}, "x" * 32, algorithm="HS256")
+-    return SimpleNamespace(request_headers={"Authorization": "Bearer " + token})
++    return user_context(sub=sub)
+ 
+ 
+ async def invoke(payload, context):
+diff --git a/packages/context-manager/tests/unit/test_main.py b/packages/context-manager/tests/unit/test_main.py
+index 1d1f5e2..19fe40b 100644
+--- a/packages/context-manager/tests/unit/test_main.py
++++ b/packages/context-manager/tests/unit/test_main.py
+@@ -46,14 +46,12 @@ async def _invoke_collect(payload, context=None):
+     from coa_serve.main import invoke
+ 
+     if context is None:
+-        import jwt
+-        from types import SimpleNamespace
++        from .team_context_tokens import user_context
+ 
+         profile = payload.get("profile") or {}
+         subject = profile.get("userId") or profile.get("email") or "test-user"
+         groups = profile.get("groups") or []
+-        token = jwt.encode({"sub": subject, "groups": groups}, "x" * 32, algorithm="HS256")
+-        context = SimpleNamespace(request_headers={"Authorization": f"Bearer {token}"})
++        context = user_context(sub=subject, groups=groups)
+     results = []
+     async for item in invoke(payload, context):
+         results.append(item)
+@@ -832,13 +830,10 @@ class TestResolveUserIdPriority:
+         different userId in the (unauthenticated) profile. See resolve_user_id: JWT sub >
+         JWT email > profile.userId."""
+         import coa_serve.main as main_mod
+-        import jwt as pyjwt
+-
+         mock_init.return_value = None
+-        token = pyjwt.encode({"sub": "jwt-user", "email": "jwt@x.com"}, "s", algorithm="HS256")
++        from .team_context_tokens import user_context
+ 
+-        ctx = MagicMock()
+-        ctx.request_headers = {"authorization": f"Bearer {token}"}
++        ctx = user_context(sub="jwt-user", email="jwt@x.com")
+ 
+         mock_metadata = MagicMock()
+         mock_metadata.get_recent_for_namespace = AsyncMock(return_value=None)
+@@ -861,13 +856,10 @@ class TestResolveUserIdPriority:
+     async def test_jwt_used_when_profile_empty(self, mock_init):
+         """When profile.userId is empty, fall back to JWT sub."""
+         import coa_serve.main as main_mod
+-        import jwt as pyjwt
+-
+         mock_init.return_value = None
+-        token = pyjwt.encode({"sub": "jwt-fallback", "email": "e@x.com"}, "s", algorithm="HS256")
++        from .team_context_tokens import user_context
+ 
+-        ctx = MagicMock()
+-        ctx.request_headers = {"authorization": f"Bearer {token}"}
++        ctx = user_context(sub="jwt-fallback", email="e@x.com")
+ 
+         mock_metadata = MagicMock()
+         mock_metadata.get_recent_for_namespace = AsyncMock(return_value=None)
+diff --git a/packages/context-manager/tests/unit/test_session_actions.py b/packages/context-manager/tests/unit/test_session_actions.py
+index a061826..25db205 100644
+--- a/packages/context-manager/tests/unit/test_session_actions.py
++++ b/packages/context-manager/tests/unit/test_session_actions.py
+@@ -8,7 +8,6 @@ from __future__ import annotations
+ import importlib.util
+ from unittest.mock import AsyncMock, MagicMock, patch
+ 
+-import jwt as pyjwt
+ import pytest
+ from coa_serve.config import ServiceConfig
+ from coa_serve.models import (
+@@ -18,6 +17,8 @@ from coa_serve.models import (
+     TraceStep,
+ )
+ 
++from .team_context_tokens import user_context
++
+ pytestmark = pytest.mark.unit
+ 
+ HAS_AGENTCORE = importlib.util.find_spec("bedrock_agentcore") is not None
+@@ -44,15 +45,8 @@ def _bypass_namespace_admission():
+         yield
+ 
+ 
+-def _make_token(claims: dict) -> str:
+-    return pyjwt.encode(claims, "secret", algorithm="HS256")
+-
+-
+ def _make_context(user_id: str = "user-sub-123", email: str = "u@test.com") -> MagicMock:
+-    token = _make_token({"sub": user_id, "email": email, "groups": ["team-a"]})
+-    ctx = MagicMock()
+-    ctx.request_headers = {"authorization": f"Bearer {token}"}
+-    return ctx
++    return user_context(sub=user_id, email=email, groups=["team-a"])
+ 
+ 
+ @pytest.fixture
+diff --git a/packages/mcp-server/src/coa_mcp/clients/context_manager.py b/packages/mcp-server/src/coa_mcp/clients/context_manager.py
+index d1b0387..ae22db8 100644
+--- a/packages/mcp-server/src/coa_mcp/clients/context_manager.py
++++ b/packages/mcp-server/src/coa_mcp/clients/context_manager.py
+@@ -34,6 +34,7 @@ logger = structlog.get_logger(__name__)
+ _INVOKE_TIMEOUT_S = int(os.environ.get("CM_INVOKE_TIMEOUT_S", "120"))
+ 
+ RUNTIME_SESSION_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
++TEAM_CONTEXT_TOKEN_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Team-Context-Token"
+ _RUNTIME_SESSION_ID_PREFIX = "coa-mcp-"
+ 
+ # AgentCore answers 409 RetryableConflictException ("Session operation in progress,
+@@ -128,6 +129,9 @@ class ContextManagerClient:
+         headers = {
+             "Content-Type": "application/json",
+             "Authorization": f"Bearer {bearer_token}",
++            # Team Context: the gateway invokes the Context Manager with its IAM
++            # role, so the caller's token reaches it only in this header.
++            TEAM_CONTEXT_TOKEN_HEADER: bearer_token,
+         }
+         if runtime_session_id:
+             headers[RUNTIME_SESSION_HEADER] = runtime_session_id
+diff --git a/packages/mcp-server/tests/unit/test_context_manager.py b/packages/mcp-server/tests/unit/test_context_manager.py
+index ba13874..788cec2 100644
+--- a/packages/mcp-server/tests/unit/test_context_manager.py
++++ b/packages/mcp-server/tests/unit/test_context_manager.py
+@@ -119,6 +119,7 @@ class TestContextManagerInvoke:
+         kwargs = mock_sse.last_call_kwargs
+         assert kwargs["json"] == {"query": "revenue"}
+         assert kwargs["headers"]["Authorization"] == "Bearer jwt-123"
++        assert kwargs["headers"]["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Team-Context-Token"] == "jwt-123"
+         assert kwargs["headers"]["Content-Type"] == "application/json"
+ 
+     @pytest.mark.asyncio
+diff --git a/packages/web-app/src/api-hooks/use-playground-stream.ts b/packages/web-app/src/api-hooks/use-playground-stream.ts
+index 5940db7..6c3a496 100644
+--- a/packages/web-app/src/api-hooks/use-playground-stream.ts
++++ b/packages/web-app/src/api-hooks/use-playground-stream.ts
+@@ -17,6 +17,7 @@ import type {
+ } from "@app-types/playground";
+ import { isStreamingEvent } from "@utils/sse-type-guards";
+ import { deriveRuntimeSessionId } from "@utils/runtime-session-id";
++import { TEAM_CONTEXT_TOKEN_HEADER } from "@utils/invoke-agentcore";
+ 
+ /** Shown when the Playground has no query service to send to. */
+ export const PLAYGROUND_UNAVAILABLE_MESSAGE =
+@@ -109,6 +110,7 @@ export function usePlaygroundStream({
+           redirect: "error",
+           headers: {
+             Authorization: `Bearer ${token}`,
++            [TEAM_CONTEXT_TOKEN_HEADER]: token,
+             "Content-Type": "application/json",
+             ...(runtimeSessionId && {
+               "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": runtimeSessionId,
+diff --git a/packages/web-app/src/utils/invoke-agentcore.ts b/packages/web-app/src/utils/invoke-agentcore.ts
+index a209fbd..c348287 100644
+--- a/packages/web-app/src/utils/invoke-agentcore.ts
++++ b/packages/web-app/src/utils/invoke-agentcore.ts
+@@ -5,6 +5,13 @@
+ import { OIDCProvider } from "@auth";
+ import { deriveRuntimeSessionId } from "./runtime-session-id";
+ 
++/**
++ * Team Context: the gateway calls the Context Manager with its own IAM role, so
++ * the user's token reaches the runtime only in this custom header. Send the
++ * same access token here and in Authorization (checked by the gateway).
++ */
++export const TEAM_CONTEXT_TOKEN_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Team-Context-Token";
++
+ export interface AgentCoreRequestOptions {
+   queryEndpoint: string;
+   oidcConfig: { authority: string; clientId: string };
+@@ -68,6 +75,7 @@ export async function invokeAgentCore(
+         redirect: "error",
+         headers: {
+           Authorization: `Bearer ${token}`,
++          [TEAM_CONTEXT_TOKEN_HEADER]: token,
+           "Content-Type": "application/json",
+           ...(runtimeSessionId && {
+             "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": runtimeSessionId,
+diff --git a/packages/web-app/tests/unit/utils/gateway-requests.test.tsx b/packages/web-app/tests/unit/utils/gateway-requests.test.tsx
+index 5f71735..54a1273 100644
+--- a/packages/web-app/tests/unit/utils/gateway-requests.test.tsx
++++ b/packages/web-app/tests/unit/utils/gateway-requests.test.tsx
+@@ -14,13 +14,13 @@ describe("Gateway requests", () => {
+     const fetchMock = vi.fn().mockResolvedValue(new Response('data: {"ok":true}\n\n', { status: 200 }));
+     vi.stubGlobal("fetch", fetchMock);
+     expect(await invokeAgentCore({ queryEndpoint: endpoint, oidcConfig, payload: { query: "hello" } })).toEqual({ ok: true });
+-    expect(fetchMock).toHaveBeenCalledWith(endpoint, expect.objectContaining({ redirect: "error", headers: expect.objectContaining({ Authorization: "Bearer test-token", "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": expect.any(String) }) }));
++    expect(fetchMock).toHaveBeenCalledWith(endpoint, expect.objectContaining({ redirect: "error", headers: expect.objectContaining({ Authorization: "Bearer test-token", "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Team-Context-Token": "test-token", "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": expect.any(String) }) }));
+   });
+   it("sends session and caller token without following redirects in the streaming client", async () => {
+     const fetchMock = vi.fn().mockResolvedValue(new Response("", { status: 200 }));
+     vi.stubGlobal("fetch", fetchMock);
+     const { result } = renderHook(() => usePlaygroundStream({ queryEndpoint: endpoint, oidcConfig, onEvent: vi.fn() }));
+     await act(async () => { await result.current.submit({ query: "hello", namespace: "default", requestId: "r1" }); });
+-    expect(fetchMock).toHaveBeenCalledWith(endpoint, expect.objectContaining({ redirect: "error", headers: expect.objectContaining({ Authorization: "Bearer test-token", "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": expect.any(String) }) }));
++    expect(fetchMock).toHaveBeenCalledWith(endpoint, expect.objectContaining({ redirect: "error", headers: expect.objectContaining({ Authorization: "Bearer test-token", "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Team-Context-Token": "test-token", "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": expect.any(String) }) }));
+   });
+ });
