@@ -55,7 +55,7 @@ GitHub.com PR과 GitLab.com MR의 내부 출처 검증은 조회자의 연결된
 
 ## COA 런타임의 Gateway 제한 확인
 
-배포된 AgentCore Runtime의 엔드포인트와 활성 버전이 지정한 Gateway만 허용하는지 읽기 전용으로 점검할 수 있습니다. AWS 자격 증명은 SDK 기본 공급자 체인으로 제공하고, 실제 값을 명령이나 저장소에 넣지 마세요.
+배포된 Context Manager 런타임에 Gateway를 거쳐야만 닿는지 읽기 전용으로 점검할 수 있습니다. AWS 자격 증명은 SDK 기본 공급자 체인으로 제공하고, 실제 값을 명령이나 저장소에 넣지 마세요.
 
 ```sh
 uv run --no-sync python -m scripts.check_coa_gateway \
@@ -64,7 +64,7 @@ uv run --no-sync python -m scripts.check_coa_gateway \
   --gateway-arn 'arn:aws:bedrock-agentcore:us-east-1:123456789012:gateway/example-0123456789'
 ```
 
-이 명령은 `ListAgentRuntimeEndpoints`, `GetAgentRuntime` 권한이 필요하며 IAM 역할 등 AWS의 임시 자격 증명을 사용합니다. `allowedWorkloadConfiguration`을 인식하는 최신 boto3/botocore가 필요합니다. 페이지 전체와 각 활성 버전을 확인하며, 여러 Gateway나 별도 workload identity가 허용되어 있으면 실패합니다. 엔드포인트 목록이 검사 중 바뀌어도 실패합니다.
+이 명령은 `ListAgentRuntimeEndpoints`, `GetAgentRuntime`, `GetResourcePolicy`와 IAM `GetRole` 권한이 필요하고, 임시 자격 증명을 씁니다. 엔드포인트가 `DEFAULT` 하나뿐인지, 그 활성 버전이 JWT 인가 없이 IAM으로 인가되고 사용자 토큰 헤더 하나만 허용하는지 봅니다. 리소스 정책은 Gateway 역할만 허용하고 다른 주체의 호출은 모두 거부해야 하며, Gateway 역할은 이 Gateway 이름으로 시작하는 Gateway만 신뢰해야 합니다. 검사 도중 엔드포인트 목록이 바뀌어도 실패합니다.
 
 이 점검은 읽기 전용이며 설정을 변경하거나 접근을 차단하지 않습니다. 성공은 특정 시점의 런타임 설정만 뜻합니다. 이후 설정 변경, 다른 런타임·API·스토리지 우회, Gateway 정책과 원본 권한, 모델에 전달되는 데이터의 출처는 확인하지 않으므로 성공을 비공개 자료 사용 승인으로 취급하면 안 됩니다. AgentCore는 현재 통합 테스트 범위에 없어 AWS SDK 스텁으로만 테스트합니다. 실제 차단은 Gateway 전용 런타임 설정과 별도의 권한·배포 검증이 필요합니다. [AWS 런타임 인증 문서](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-oauth.html)에서 설정과 지원 조건을 확인하세요.
 

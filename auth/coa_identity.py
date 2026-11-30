@@ -22,8 +22,9 @@ class CoaIdentity:
     """Verify delegated user tokens using COA's configured token authorizer.
 
     For resource-bound Cognito tokens, pass the resource URL as audience and
-    the app client ID as client_id. Without client_id, audience is the app
-    client ID and only the existing unbound behavior is supported.
+    the accepted app client IDs as client_id (one ID, or a list such as the
+    web and MCP clients). Without client_id, audience is the app client ID and
+    only the existing unbound behavior is supported.
 
     Entra requires authorized_parties: the app client IDs allowed in `azp`.
     AgentCore's allowed-clients check reads `client_id`, which Entra v2
@@ -33,7 +34,9 @@ class CoaIdentity:
     def __init__(self, issuer, audience, region, scope, mode, auth_enabled, *, client_id=None, authorized_parties=None):
         if auth_enabled is not True or not all(_nonempty(value) for value in (issuer, audience, region, scope)) or len(scope.split()) != 1:
             raise ValueError('Invalid authentication configuration')
-        if client_id is not None and (mode != 'cognito' or not isinstance(client_id, str) or not re.fullmatch(r'[A-Za-z0-9_+]{1,128}', client_id)):
+        clients = [client_id] if isinstance(client_id, str) else client_id
+        if client_id is not None and (mode != 'cognito' or not isinstance(clients, (list, tuple)) or not clients
+                                      or not all(isinstance(c, str) and re.fullmatch(r'[A-Za-z0-9_+]{1,128}', c) for c in clients)):
             raise ValueError('Invalid authentication configuration')
         url = urlsplit(issuer)
         if url.scheme != 'https' or not url.hostname or url.username or url.password or url.port or url.query or url.fragment:
@@ -61,7 +64,7 @@ class CoaIdentity:
         else:
             raise ValueError('Invalid identity provider')
         self._issuer = issuer
-        self._client_id = (client_id if client_id is not None else audience) if mode == 'cognito' else None
+        self._client_ids = frozenset(clients if client_id is not None else [audience]) if mode == 'cognito' else frozenset()
         self._resource_audience = audience if client_id is not None else None
         self._scope = scope
         self._mode = mode
@@ -69,6 +72,15 @@ class CoaIdentity:
 
     def verify(self, authorization):
         """Return an issuer-qualified subject, or None for an untrusted request."""
+        verified = self.verify_claims(authorization)
+        return verified[0] if verified else None
+
+    def verify_claims(self, authorization):
+        """Return the subject and the verified claims, or None for an untrusted request.
+
+        COA's own authorization (email, groups) reads these claims, so one
+        signature check serves both it and source authorization.
+        """
         if not isinstance(authorization, str) or not authorization.startswith('Bearer ') or len(authorization) > 16384:
             return None
         try:
@@ -91,13 +103,13 @@ class CoaIdentity:
                     return None
                 scopes = claims.get('scp')
             else:
-                if (claims.get('token_use') != 'access' or claims.get('client_id') != self._client_id
+                if (claims.get('token_use') != 'access' or claims.get('client_id') not in self._client_ids
                         or (self._resource_audience is not None and claims.get('aud') != self._resource_audience)
                         or not _nonempty(claims.get('username'))):
                     return None
                 scopes = claims.get('scope')
             if not isinstance(scopes, str) or self._scope not in scopes.split():
                 return None
-            return Principal(self._issuer, claims['sub'])
+            return Principal(self._issuer, claims['sub']), dict(claims)
         except Exception:
             return None
