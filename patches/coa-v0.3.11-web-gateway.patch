@@ -1,5 +1,5 @@
 diff --git a/infra/lib/constructs/public-ui-construct.ts b/infra/lib/constructs/public-ui-construct.ts
-index 241e49f..1bb8922 100644
+index 241e49f..b2b6281 100644
 --- a/infra/lib/constructs/public-ui-construct.ts
 +++ b/infra/lib/constructs/public-ui-construct.ts
 @@ -25,7 +25,7 @@ import { RuntimeConfig, RUNTIME_CONFIG_FILENAME } from "@coa/shared";
@@ -11,7 +11,7 @@ index 241e49f..1bb8922 100644
   * includes the OIDC authority for silent-token-renew iframes.
   *
   * `style-src` retains `'unsafe-inline'` because Cloudscape/emotion inject
-@@ -60,9 +60,15 @@ export function buildContentSecurityPolicy(
+@@ -60,9 +60,18 @@ export function buildContentSecurityPolicy(
    const apiOrigin = originOf(runtimeConfig.apiEndpoint);
    const authOrigin = originOf(runtimeConfig.authority);
  
@@ -23,14 +23,17 @@ index 241e49f..1bb8922 100644
 +    ? /^arn:(aws|aws-cn|aws-us-gov):bedrock-agentcore:([a-z0-9-]+):([0-9]{12}):gateway\/((?:[0-9a-z]-?){1,100}-[0-9a-z]{10})$/.exec(runtimeConfig.serveGatewayArn)
 +    : null;
 +  const gatewayOrigin = gateway && gateway[0] === runtimeConfig.serveGatewayArn &&
-+    gateway[2] === runtimeConfig.region && gateway[3] === runtimeConfig.serveGatewayAccount &&
++    // An env-agnostic stack's region is a deploy-time token; WebStack already
++    // checked the gateway against the account and region it deploys to.
++    (cdk.Token.isUnresolved(runtimeConfig.region) || gateway[2] === runtimeConfig.region) &&
++    gateway[3] === runtimeConfig.serveGatewayAccount &&
 +    (gateway[1] === "aws-cn") === runtimeConfig.region.startsWith("cn-") &&
 +    (gateway[1] === "aws-us-gov") === runtimeConfig.region.startsWith("us-gov-")
 +    ? `https://${gateway[4]}.gateway.bedrock-agentcore.${gateway[2]}.${gateway[1] === "aws-cn" ? "amazonaws.com.cn" : "amazonaws.com"}`
      : undefined;
  
    // Cognito user-pool IdP endpoint. The browser OIDC flow always calls this
-@@ -103,7 +109,7 @@ export function buildContentSecurityPolicy(
+@@ -103,7 +112,7 @@ export function buildContentSecurityPolicy(
    for (const o of [
      apiOrigin,
      authOrigin,
@@ -39,7 +42,7 @@ index 241e49f..1bb8922 100644
      cognitoOrigin,
      cognitoHostedUiOrigin,
      ...s3Origins,
-@@ -114,12 +120,6 @@ export function buildContentSecurityPolicy(
+@@ -114,12 +123,6 @@ export function buildContentSecurityPolicy(
    if (cognitoOrigin) frame.add(cognitoOrigin); // OIDC iframe against the IdP
    if (cognitoHostedUiOrigin) frame.add(cognitoHostedUiOrigin); // silent-renew iframe
  
@@ -53,10 +56,18 @@ index 241e49f..1bb8922 100644
    // explicitly below, so the fallback only catches types it never loads
    // (media, manifest, …). `form-action 'none'`: the SPA never performs a
 diff --git a/infra/lib/stacks/foundation/web-stack.ts b/infra/lib/stacks/foundation/web-stack.ts
-index a9fc560..4cc9207 100644
+index a9fc560..0dba0ac 100644
 --- a/infra/lib/stacks/foundation/web-stack.ts
 +++ b/infra/lib/stacks/foundation/web-stack.ts
-@@ -36,7 +36,7 @@ export function readRepoVersion(
+@@ -14,6 +14,7 @@ import { SCLStack } from "../../constructs/scl-stack";
+ import { resolveContext } from "../../context";
+ import { fromRoot } from "../../paths";
+ import { graphSourcesEnabled } from "../../utils/graph-sources";
++import { teamContextEnvironment } from "../../utils/team-context-env";
+ import { CustomDomainConfig } from "../../types";
+ 
+ /**
+@@ -36,7 +37,7 @@ export function readRepoVersion(
  /**
   * Assemble the {@link RuntimeConfig} written to `runtime-config.json`. Optional
   * fields are omitted (not emitted as `undefined`) so a missing apiEndpoint,
@@ -65,7 +76,7 @@ index a9fc560..4cc9207 100644
   * absent key and an absent value identically. Pure and exported so the
   * include/omit behavior is unit-testable without a synth.
   */
-@@ -46,7 +46,9 @@ export function buildRuntimeConfig(args: {
+@@ -46,7 +47,9 @@ export function buildRuntimeConfig(args: {
    authority: string;
    clientId: string;
    apiEndpoint?: string;
@@ -76,7 +87,7 @@ index a9fc560..4cc9207 100644
    mcpRuntimeArn?: string;
    version?: string;
    graphSourcesEnabled?: boolean;
-@@ -57,7 +59,9 @@ export function buildRuntimeConfig(args: {
+@@ -57,7 +60,9 @@ export function buildRuntimeConfig(args: {
      authority,
      clientId,
      apiEndpoint,
@@ -87,7 +98,7 @@ index a9fc560..4cc9207 100644
      mcpRuntimeArn,
      version,
      graphSourcesEnabled,
-@@ -68,7 +72,9 @@ export function buildRuntimeConfig(args: {
+@@ -68,7 +73,9 @@ export function buildRuntimeConfig(args: {
      authority,
      clientId,
      ...(apiEndpoint && { apiEndpoint }),
@@ -98,20 +109,22 @@ index a9fc560..4cc9207 100644
      ...(mcpRuntimeArn && { mcpRuntimeArn }),
      ...(version && { version }),
      // Written only when on, so an off deployment's runtime-config is unchanged.
-@@ -206,13 +212,32 @@ export class WebStack extends SCLStack {
+@@ -206,13 +213,34 @@ export class WebStack extends SCLStack {
        ? `https://${apiDomainName}`
        : props.apiEndpoint;
  
 +    const gatewayArn = this.node.tryGetContext("team_context_gateway_arn");
 +    const gatewayTarget = this.node.tryGetContext("team_context_gateway_target");
-+    if (props.serveRuntimeArn) {
++    // Team Context: env-agnostic stacks know their account and region only at deploy time.
++    const gatewayEnv = props.serveRuntimeArn ? teamContextEnvironment(this) : undefined;
++    if (gatewayEnv) {
 +      const gatewayMatch = typeof gatewayArn === "string"
 +        ? /^arn:(aws|aws-cn|aws-us-gov):bedrock-agentcore:([a-z0-9-]+):([0-9]{12}):gateway\/((?:[0-9a-z]-?){1,100}-[0-9a-z]{10})$/.exec(gatewayArn)
 +        : null;
 +      const targetMatch = typeof gatewayTarget === "string" ? /^(?:[0-9a-zA-Z]-?){1,100}$/.exec(gatewayTarget) : null;
-+      if (!gatewayMatch || gatewayMatch[0] !== gatewayArn || gatewayMatch[2] !== this.region || gatewayMatch[3] !== this.account ||
-+          (gatewayMatch[1] === "aws-cn") !== this.region.startsWith("cn-") ||
-+          (gatewayMatch[1] === "aws-us-gov") !== this.region.startsWith("us-gov-") ||
++      if (!gatewayMatch || gatewayMatch[0] !== gatewayArn || gatewayMatch[2] !== gatewayEnv.region || gatewayMatch[3] !== gatewayEnv.account ||
++          (gatewayMatch[1] === "aws-cn") !== gatewayEnv.region.startsWith("cn-") ||
++          (gatewayMatch[1] === "aws-us-gov") !== gatewayEnv.region.startsWith("us-gov-") ||
 +          !targetMatch || targetMatch[0] !== gatewayTarget || props.contentSecurityPolicy) {
 +        throw new Error("Invalid Context Manager gateway configuration");
 +      }
@@ -127,7 +140,7 @@ index a9fc560..4cc9207 100644
 +      ...(props.serveRuntimeArn && {
 +        serveGatewayArn: gatewayArn,
 +        serveGatewayTarget: gatewayTarget,
-+        serveGatewayAccount: this.account,
++        serveGatewayAccount: gatewayEnv?.account,
 +      }),
        mcpRuntimeArn,
        version: readRepoVersion(),
@@ -182,10 +195,10 @@ index cdd2591..a68aaa1 100644
  });
  
 diff --git a/infra/test/foundation/web-stack.test.ts b/infra/test/foundation/web-stack.test.ts
-index 05ba284..765c36e 100644
+index 05ba284..6834b4f 100644
 --- a/infra/test/foundation/web-stack.test.ts
 +++ b/infra/test/foundation/web-stack.test.ts
-@@ -530,3 +530,45 @@ describe("WebStack (CSP hosted-UI origin)", () => {
+@@ -530,3 +530,62 @@ describe("WebStack (CSP hosted-UI origin)", () => {
      expect(cspOf(template)).toBe(custom);
    });
  });
@@ -196,10 +209,10 @@ index 05ba284..765c36e 100644
 +  const runtime = "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/cm-0123456789";
 +  const context = { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "dev", team_context_gateway_arn: gateway, team_context_gateway_target: "ContextManager" };
 +
-+  function synth(overrides: Record<string, unknown> = {}, customPolicy?: string): Template {
++  function synth(overrides: Record<string, unknown> = {}, customPolicy?: string, withEnv = true): Template {
 +    const app = new cdk.App({ context: { ...context, ...overrides } });
 +    return Template.fromStack(new WebStack(app, "GatewayWeb", {
-+      ...BASE_PROPS, env: { account: "123456789012", region: "us-east-1" },
++      ...BASE_PROPS, env: withEnv ? { account: "123456789012", region: "us-east-1" } : undefined,
 +      serveRuntimeArn: runtime, contentSecurityPolicy: customPolicy,
 +    }));
 +  }
@@ -225,6 +238,23 @@ index 05ba284..765c36e 100644
 +    { team_context_gateway_target: undefined },
 +  ])("rejects invalid gateway settings %o", (overrides) => {
 +    expect(() => synth(overrides)).toThrow("Invalid Context Manager gateway configuration");
++  });
++
++  test("checks an environment-agnostic stack against the CLI's target and still allows the gateway origin", () => {
++    const saved = [process.env.CDK_DEFAULT_ACCOUNT, process.env.CDK_DEFAULT_REGION];
++    try {
++      process.env.CDK_DEFAULT_ACCOUNT = "123456789012";
++      process.env.CDK_DEFAULT_REGION = "us-east-1";
++      const policy = synth({}, undefined, false).findResources("AWS::CloudFront::ResponseHeadersPolicy");
++      expect(JSON.stringify(policy)).toContain("https://tc-0123456789.gateway.bedrock-agentcore.us-east-1.amazonaws.com");
++      process.env.CDK_DEFAULT_ACCOUNT = "999999999999";
++      expect(() => synth({}, undefined, false)).toThrow("Invalid Context Manager gateway configuration");
++      delete process.env.CDK_DEFAULT_ACCOUNT;
++      expect(() => synth({}, undefined, false)).toThrow("CDK_DEFAULT_ACCOUNT");
++    } finally {
++      if (saved[0] === undefined) delete process.env.CDK_DEFAULT_ACCOUNT; else process.env.CDK_DEFAULT_ACCOUNT = saved[0];
++      if (saved[1] === undefined) delete process.env.CDK_DEFAULT_REGION; else process.env.CDK_DEFAULT_REGION = saved[1];
++    }
 +  });
 +
 +  test("rejects custom CSP for a gateway-enabled runtime", () => {

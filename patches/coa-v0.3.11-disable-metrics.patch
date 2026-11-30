@@ -1,6 +1,8 @@
+diff --git a/infra/lib/stacks/services/mcp-stack.ts b/infra/lib/stacks/services/mcp-stack.ts
+index 1d85731..33cf734 100644
 --- a/infra/lib/stacks/services/mcp-stack.ts
 +++ b/infra/lib/stacks/services/mcp-stack.ts
-@@ -10,7 +10,6 @@
+@@ -10,7 +10,6 @@ import * as ssm from "aws-cdk-lib/aws-ssm";
  import { DockerImageAsset, Platform } from "aws-cdk-lib/aws-ecr-assets";
  import { Construct } from "constructs";
  import {
@@ -8,15 +10,15 @@
    resolveContext,
    resolvePreferIpv4BuildArgs,
  } from "../../context";
-@@ -19,7 +18,6 @@
- import { brandEnv } from "../../utils/brand-env";
+@@ -20,7 +19,6 @@ import { brandEnv } from "../../utils/brand-env";
  import { parseEcrImageUri } from "../../utils/ecr-utils";
+ import { teamContextEnvironment } from "../../utils/team-context-env";
  import { Paths } from "../../paths";
 -import { METRIC_API_FUNCTION_NAME } from "./metric-service-stack";
  import { SCLStack } from "../../constructs";
  
  export interface McpStackProps extends cdk.StackProps {
-@@ -36,7 +34,7 @@
+@@ -37,7 +35,7 @@ export interface McpStackProps extends cdk.StackProps {
  /**
   * MCP Server: thin protocol adapter on AgentCore Runtime.
   *
@@ -25,7 +27,7 @@
   * - Execution tools (query, translate, rag, graph) forward to Context Manager
   *   through an AgentCore Gateway target (HTTP POST with JWT forwarding)
   */
-@@ -84,17 +82,6 @@
+@@ -88,17 +86,6 @@ export class McpStack extends SCLStack {
        `${ssmPrefix}/authentication-group-token-name`,
      );
  
@@ -43,7 +45,7 @@
      // ── Security Group (minimal: HTTPS only) ──────────────────────────
      const mcpSg = new ec2.SecurityGroup(this, "McpSG", {
        vpc: props.vpc,
-@@ -187,8 +174,6 @@
+@@ -191,8 +178,6 @@ export class McpStack extends SCLStack {
          CM_GATEWAY_ARN: gatewayArn,
          CM_GATEWAY_TARGET: gatewayTarget,
          CM_GATEWAY_ACCOUNT: account,
@@ -52,7 +54,7 @@
          // Override entrypoint to run MCP server instead of Context Manager
          SCL_MCP_MODE: "true",
          // The default, stated so the template shows it. "false" is a local-dev
-@@ -236,14 +221,6 @@
+@@ -240,14 +225,6 @@ export class McpStack extends SCLStack {
        }),
      );
  
@@ -67,9 +69,11 @@
      // DynamoDB read (grant resolver needs roles + resource-role-mappings)
      runtime.addToRolePolicy(
        new iam.PolicyStatement({
+diff --git a/infra/test/services/mcp-stack.test.ts b/infra/test/services/mcp-stack.test.ts
+index 091efbc..2ada8d4 100644
 --- a/infra/test/services/mcp-stack.test.ts
 +++ b/infra/test/services/mcp-stack.test.ts
-@@ -339,38 +339,19 @@
+@@ -339,38 +339,19 @@ describe("McpStack", () => {
      ).toBe(true);
    });
  
@@ -113,6 +117,8 @@
  });
  
  describe("McpStack - teardown", () => {
+diff --git a/packages/mcp-server/src/coa_mcp/server.py b/packages/mcp-server/src/coa_mcp/server.py
+index b2161cb..3445eb4 100644
 --- a/packages/mcp-server/src/coa_mcp/server.py
 +++ b/packages/mcp-server/src/coa_mcp/server.py
 @@ -3,7 +3,7 @@
@@ -124,7 +130,7 @@
  on AgentCore Runtime (port 8000, --protocol MCP).
  """
  
-@@ -255,69 +255,8 @@
+@@ -255,69 +255,8 @@ async def list_metrics(
      maxResults: int = 100,
      nextToken: str | None = None,
  ) -> str:
@@ -196,13 +202,14 @@
  
  
  @mcp.tool()
+diff --git a/packages/mcp-server/tests/unit/test_server.py b/packages/mcp-server/tests/unit/test_server.py
+index 9a29460..b4b6c4d 100644
 --- a/packages/mcp-server/tests/unit/test_server.py
 +++ b/packages/mcp-server/tests/unit/test_server.py
-@@ -244,139 +244,14 @@
- 
+@@ -245,138 +245,13 @@ def _local_dev(monkeypatch):
  @pytest.mark.unit
  class TestListMetricsTool:
--    @pytest.mark.asyncio
+     @pytest.mark.asyncio
 -    async def test_returns_serialized_metrics(self, monkeypatch, _local_dev):
 -        async def fake_delegate(lc, ns, token, **kwargs):
 -            return {"metrics": [{"name": "Revenue"}], "namespace": ns}
@@ -225,7 +232,7 @@
 -        await server.list_metrics(None, "sales")
 -        assert captured["authorizer_context"] is None
 -
-     @pytest.mark.asyncio
+-    @pytest.mark.asyncio
 -    @pytest.mark.parametrize(
 -        ("visibility", "expected"),
 -        [
@@ -345,6 +352,8 @@
  
  
  @pytest.mark.unit
+diff --git a/packages/metric-service/src/coa_metrics/api/metric_api_handler.py b/packages/metric-service/src/coa_metrics/api/metric_api_handler.py
+index e88106c..97b10f1 100644
 --- a/packages/metric-service/src/coa_metrics/api/metric_api_handler.py
 +++ b/packages/metric-service/src/coa_metrics/api/metric_api_handler.py
 @@ -1,75 +1,15 @@
@@ -352,8 +361,7 @@
  # SPDX-License-Identifier: Apache-2.0
  
 -"""Metric API Lambda — combined handler for all metric CRUD + OSI operations.
-+"""Deny metric API access until source-level authorization exists."""
- 
+-
 -Routes:
 -  POST   /namespaces/{ns}/metrics                  → create
 -  GET    /namespaces/{ns}/metrics                  → list
@@ -364,7 +372,8 @@
 -  POST   /namespaces/{ns}/metrics/import-osi       → import OSI
 -  GET    /namespaces/{ns}/metrics/export-osi       → export OSI
 -"""
--
++"""Deny metric API access until source-level authorization exists."""
+ 
  from __future__ import annotations
  
 -import os
@@ -385,11 +394,11 @@
 -from .list_metrics import handler as list_handler
 -from .update_metric import handler as update_handler
 -from .validate_metric import handler as validate_handler
- 
+-
 -setup_logging(os.environ.get("LOG_LEVEL", "INFO"))
 -logger = structlog.get_logger(__name__)
 -
--
+ 
  def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 -    """API Gateway proxy-integration Lambda handler — routes by method + path."""
 -    http_method = event.get("httpMethod", "")
@@ -426,6 +435,8 @@
 -        return api_response(405, {"message": "Method not allowed"}, {"Allow": "GET, POST, PUT, DELETE"})
 +    """Deny metric API access until source-level authorization exists."""
 +    return api_response(403, {"message": "Metric access is disabled"})
+diff --git a/packages/metric-service/tests/unit/test_api_contract_conformance.py b/packages/metric-service/tests/unit/test_api_contract_conformance.py
+index 92081e4..8a43863 100644
 --- a/packages/metric-service/tests/unit/test_api_contract_conformance.py
 +++ b/packages/metric-service/tests/unit/test_api_contract_conformance.py
 @@ -1,292 +1,29 @@
@@ -477,17 +488,13 @@
  
  import pytest
 -from coa_metrics.api import metric_api_handler
-+from coa_metrics.api.metric_api_handler import handler
- 
+-
 -pytestmark = pytest.mark.unit
-+ROOT = Path(__file__).resolve().parents[4]
-+SMITHY = ROOT / "models/src/main/smithy/metric-service.smithy"
-+OPENAPI = ROOT / "smithy-generated/openapi/openapi/ControlPlaneService.openapi.json"
- 
+-
 -_REPO = Path(__file__).resolve().parents[4]
 -_OPENAPI = _REPO / "smithy-generated" / "openapi" / "openapi" / "ControlPlaneService.openapi.json"
 -_SMITHY = _REPO / "models" / "src" / "main" / "smithy" / "metric-service.smithy"
- 
+-
 -_BODY_NAMES = {"body"}
 -_QUERY_NAMES = {"query_params", "multi_value_params"}
 -_PATH_NAMES = {"path_params"}
@@ -726,6 +733,13 @@
 -    # ontology_concepts is read inside the _validate_soft / _build_metric_definition helpers.
 -    assert "ontology_concepts" in create.request_attrs
 -    assert "namespaceId" in _scan("coa_metrics.api.get_metric").keys["path"]
++from coa_metrics.api.metric_api_handler import handler
++
++ROOT = Path(__file__).resolve().parents[4]
++SMITHY = ROOT / "models/src/main/smithy/metric-service.smithy"
++OPENAPI = ROOT / "smithy-generated/openapi/openapi/ControlPlaneService.openapi.json"
++
++
 +def test_all_generated_metric_operations_are_denied():
 +    if not OPENAPI.is_file():
 +        pytest.skip("Generate the COA Smithy OpenAPI specification first")
@@ -740,9 +754,11 @@
 +    for operation, (method, path) in operations.items():
 +        response = handler({"httpMethod": method, "resource": path, "pathParameters": {"namespaceId": "sales", "name": "x"}}, None)
 +        assert response["statusCode"] == 403, operation
+diff --git a/packages/metric-service/tests/unit/test_contract_bounds.py b/packages/metric-service/tests/unit/test_contract_bounds.py
+index d7e9f96..bb8c08d 100644
 --- a/packages/metric-service/tests/unit/test_contract_bounds.py
 +++ b/packages/metric-service/tests/unit/test_contract_bounds.py
-@@ -27,8 +27,36 @@
+@@ -27,7 +27,35 @@ from unittest.mock import MagicMock, patch
  
  import pytest
  from coa_metrics.api import contract
@@ -775,12 +791,11 @@
 +    else:
 +        module = "create_metric"
 +    return import_module(f"coa_metrics.api.{module}").handler(event, context)
- 
 +
+ 
  pytestmark = pytest.mark.unit
  
- # tests/unit/<this> -> up 4 = repo root
-@@ -298,14 +326,14 @@
+@@ -298,14 +326,14 @@ def neptune() -> Any:
  )
  def test_over_long_metric_name_label_rejected(neptune: Any, method: str, resource: str) -> None:
      name = _POISON + "x" * contract.METRIC_NAME_MAX_LENGTH
@@ -797,7 +812,7 @@
      assert resp["statusCode"] == 404
      assert "a<b>" not in resp["body"]
  
-@@ -323,7 +351,7 @@
+@@ -323,7 +351,7 @@ def test_missing_metric_404_does_not_echo_name(neptune: Any) -> None:
      ],
  )
  def test_list_metrics_out_of_contract_query_rejected(neptune: Any, query: dict, field: str) -> None:
@@ -806,7 +821,7 @@
      _assert_rejected(resp, field)
      neptune.list_metrics.assert_not_called()
  
-@@ -331,7 +359,7 @@
+@@ -331,7 +359,7 @@ def test_list_metrics_out_of_contract_query_rejected(neptune: Any, query: dict,
  def test_list_metrics_page_size_above_cap_is_clamped(neptune: Any) -> None:
      neptune.list_metrics.return_value = []
      query = {"maxResults": "1000", "nextToken": "200"}
@@ -815,7 +830,7 @@
      assert resp["statusCode"] == 200
      kwargs = neptune.list_metrics.call_args.kwargs
      assert (kwargs["limit"], kwargs["offset"]) == (contract.LIST_METRICS_MAX_RESULTS_MAX + 1, 200)
-@@ -340,7 +368,7 @@
+@@ -340,7 +368,7 @@ def test_list_metrics_page_size_above_cap_is_clamped(neptune: Any) -> None:
  def test_get_import_job_over_long_job_id_rejected() -> None:
      job_id = _POISON + "j" * contract.JOB_ID_MAX_LENGTH
      with patch("coa_metrics.api.get_import_job.get_job") as get_job:
@@ -824,7 +839,7 @@
              _event("GET", "/namespaces/{namespaceId}/import-jobs/{jobId}", path={"jobId": job_id}), None
          )
      _assert_rejected(resp, "jobId")
-@@ -349,7 +377,7 @@
+@@ -349,7 +377,7 @@ def test_get_import_job_over_long_job_id_rejected() -> None:
  
  def test_get_import_job_404_does_not_echo_job_id() -> None:
      with patch("coa_metrics.api.get_import_job.get_job", return_value=None):
@@ -833,7 +848,7 @@
              _event("GET", "/namespaces/{namespaceId}/import-jobs/{jobId}", path={"jobId": "a<b>"}), None
          )
      assert resp["statusCode"] == 404
-@@ -360,7 +388,7 @@
+@@ -360,7 +388,7 @@ def test_upload_url_over_long_filename_rejected(monkeypatch: pytest.MonkeyPatch)
      monkeypatch.setenv("OSI_BUCKET_NAME", "bucket")
      filename = "f" * contract.FILENAME_MAX_LENGTH + ".yaml"
      with patch("coa_metrics.api.get_osi_upload_url._get_s3_client") as s3:
@@ -842,7 +857,7 @@
              _event("POST", "/namespaces/{namespaceId}/import-osi/upload-url", body={"filename": filename}), None
          )
      _assert_rejected(resp, "filename")
-@@ -368,7 +396,7 @@
+@@ -368,7 +396,7 @@ def test_upload_url_over_long_filename_rejected(monkeypatch: pytest.MonkeyPatch)
  
  
  def test_upload_url_bad_extension_not_echoed() -> None:
@@ -851,7 +866,7 @@
          _event("POST", "/namespaces/{namespaceId}/import-osi/upload-url", body={"filename": "x.<script>"}), None
      )
      assert resp["statusCode"] == 400
-@@ -384,7 +412,7 @@
+@@ -384,7 +412,7 @@ def test_upload_url_bad_extension_not_echoed() -> None:
  )
  def test_import_osi_out_of_contract_body_rejected(body: dict, field: str) -> None:
      with patch("coa_metrics.api.import_osi._read_from_s3") as read:
@@ -860,7 +875,7 @@
      _assert_rejected(resp, field)
      read.assert_not_called()
  
-@@ -405,7 +433,7 @@
+@@ -405,7 +433,7 @@ def test_import_osi_out_of_contract_body_rejected(body: dict, field: str) -> Non
  )
  def test_bulk_delete_out_of_contract_body_rejected(neptune: Any, body: dict, field: str) -> None:
      with patch("coa_metrics.api.bulk_delete_metrics._get_opensearch"):
@@ -869,7 +884,7 @@
      _assert_rejected(resp, field)
      assert not neptune.method_calls
  
-@@ -414,12 +442,12 @@
+@@ -414,12 +442,12 @@ def test_bulk_delete_names_at_limit_accepted(neptune: Any) -> None:
      neptune.delete_metric.return_value = True
      body = {"names": ["m"] * contract.BULK_DELETE_NAMES_MAX_ITEMS}
      with patch("coa_metrics.api.bulk_delete_metrics._get_opensearch"):
@@ -884,9 +899,11 @@
 +    resp = _metric_handler_under_test(_event("GET", "/namespaces/{namespaceId}/export-osi", multi={"names": names}), None)
      _assert_rejected(resp, "names")
      neptune.get_metrics_bulk.assert_not_called()
+diff --git a/packages/metric-service/tests/unit/test_idempotent_creates.py b/packages/metric-service/tests/unit/test_idempotent_creates.py
+index 660306a..5bc34b4 100644
 --- a/packages/metric-service/tests/unit/test_idempotent_creates.py
 +++ b/packages/metric-service/tests/unit/test_idempotent_creates.py
-@@ -12,7 +12,7 @@
+@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
  import pytest
  from coa_common.testing import mock_idempotency_table
  from coa_metrics.api import import_osi
@@ -895,7 +912,7 @@
  from coa_metrics.source_status import PERMISSIVE_ENV
  
  pytestmark = pytest.mark.unit
-@@ -65,10 +65,10 @@
+@@ -65,10 +65,10 @@ def test_create_metric_retry_with_token_writes_once_and_replays(
      neptune = mock_neptune.return_value
      neptune.get_metric.return_value = None
  
@@ -908,7 +925,7 @@
  
      assert first["statusCode"] == 201, first["body"]
      assert (second["statusCode"], second["body"]) == (201, first["body"])
-@@ -103,9 +103,9 @@
+@@ -103,9 +103,9 @@ def test_import_osi_retry_with_token_starts_one_job(idem_table: None, monkeypatc
          patch("coa_metrics.api.import_job_store.create_job", return_value={"jobId": "j-1"}) as create_job,
      ):
          body = {"content": content, "clientToken": "osi-1"}
@@ -921,6 +938,8 @@
              _event("/namespaces/{namespaceId}/metrics/import-osi", {**body, "content": content + "# v2\n"}), None
          )
  
+diff --git a/packages/metric-service/tests/unit/test_metric_api_handler.py b/packages/metric-service/tests/unit/test_metric_api_handler.py
+index 26685c7..d34d6aa 100644
 --- a/packages/metric-service/tests/unit/test_metric_api_handler.py
 +++ b/packages/metric-service/tests/unit/test_metric_api_handler.py
 @@ -1,167 +1,28 @@
@@ -936,10 +955,9 @@
  from unittest.mock import patch
  
  import pytest
-+from coa_metrics.api.metric_api_handler import handler
- 
+-
 -pytestmark = pytest.mark.unit
- 
+-
 -
 -def _event(method: str, resource: str, *, name: str | None = None) -> dict:
 -    path_params: dict[str, str] = {"namespaceId": "ns-1"}
@@ -1093,6 +1111,9 @@
 -        result = metric_api_handler.handler(_event("DELETE", "/namespaces/{namespaceId}/metrics"), None)
 -
 -        assert result["statusCode"] == 405
++from coa_metrics.api.metric_api_handler import handler
++
++
 +@pytest.mark.parametrize("method,resource", [
 +    ("GET", "/namespaces/{namespaceId}/metrics"),
 +    ("GET", "/namespaces/{namespaceId}/metrics/{name}"),

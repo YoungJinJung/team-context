@@ -1,6 +1,16 @@
+diff --git a/infra/lib/stacks/services/mcp-stack.ts b/infra/lib/stacks/services/mcp-stack.ts
+index 278eaf4..ea42516 100644
 --- a/infra/lib/stacks/services/mcp-stack.ts
 +++ b/infra/lib/stacks/services/mcp-stack.ts
-@@ -39,7 +39,7 @@
+@@ -18,6 +18,7 @@ import { agentCoreSupportedSubnets } from "../../utils/agentcore-az";
+ import { retainAgentCoreSecurityGroup } from "../../utils/agentcore-teardown";
+ import { brandEnv } from "../../utils/brand-env";
+ import { parseEcrImageUri } from "../../utils/ecr-utils";
++import { teamContextEnvironment } from "../../utils/team-context-env";
+ import { Paths } from "../../paths";
+ import { METRIC_API_FUNCTION_NAME } from "./metric-service-stack";
+ import { ONTOLOGY_API_PROXY_FUNCTION_NAME } from "./ontology-stack";
+@@ -39,7 +40,7 @@ export interface McpStackProps extends cdk.StackProps {
   *
   * - Discovery tools (list_metrics, describe_schema) invoke backend Lambdas directly
   * - Execution tools (query, translate, rag, graph) forward to Context Manager
@@ -9,7 +19,7 @@
   */
  export class McpStack extends SCLStack {
    public readonly agentRuntimeArn: string;
-@@ -54,11 +54,18 @@
+@@ -54,11 +55,21 @@ export class McpStack extends SCLStack {
  
      const runtimeName = this.prefixed("mcp-server").replace(/-/g, "_");
  
@@ -24,16 +34,19 @@
 +    const gatewayMatch = typeof gatewayArn === "string"
 +      ? /^arn:(aws|aws-cn|aws-us-gov):bedrock-agentcore:([a-z0-9-]+):([0-9]{12}):gateway\/((?:[0-9a-z]-?){1,100}-[0-9a-z]{10})$/.exec(gatewayArn)
 +      : null;
-+    if (!gatewayMatch || gatewayMatch[2] !== region || gatewayMatch[3] !== account ||
-+        (gatewayMatch[1] === "aws-cn") !== region.startsWith("cn-") ||
-+        (gatewayMatch[1] === "aws-us-gov") !== region.startsWith("us-gov-") ||
-+        typeof gatewayTarget !== "string" || !/^(?:[0-9a-zA-Z]-?){1,100}$/.test(gatewayTarget)) {
-+      throw new Error("Invalid Context Manager gateway configuration");
++    {
++      const { region, account } = teamContextEnvironment(this);
++      if (!gatewayMatch || gatewayMatch[2] !== region || gatewayMatch[3] !== account ||
++          (gatewayMatch[1] === "aws-cn") !== region.startsWith("cn-") ||
++          (gatewayMatch[1] === "aws-us-gov") !== region.startsWith("us-gov-") ||
++          typeof gatewayTarget !== "string" || !/^(?:[0-9a-zA-Z]-?){1,100}$/.test(gatewayTarget)) {
++        throw new Error("Invalid Context Manager gateway configuration");
++      }
 +    }
  
      // IdP issuer and MCP client ID via SSM (avoids a cross-stack export on the
      // auth stack's UserPool/McpClient — see idp-authentication-stack.ts for the
-@@ -180,8 +187,10 @@
+@@ -180,8 +191,10 @@ export class McpStack extends SCLStack {
          ROLES_TABLE_NAME: props.rolesTable.tableName,
          RRM_TABLE_NAME: props.resourceRoleMappingsTable.tableName,
          GROUP_CLAIM_NAME: groupClaimName,
@@ -46,7 +59,7 @@
          // Discovery tools invoke backend Lambdas directly
          METRIC_SERVICE_LAMBDA_ARN: metricServiceLambdaArn,
          ONTOLOGY_PROXY_LAMBDA_ARN: ontologyProxyLambdaArn,
-@@ -232,17 +241,6 @@
+@@ -232,17 +245,6 @@ export class McpStack extends SCLStack {
        }),
      );
  
@@ -64,9 +77,11 @@
      // Invoke backend Lambdas directly (discovery tools)
      runtime.addToRolePolicy(
        new iam.PolicyStatement({
+diff --git a/infra/test/services/mcp-stack.test.ts b/infra/test/services/mcp-stack.test.ts
+index 6616f30..31add4f 100644
 --- a/infra/test/services/mcp-stack.test.ts
 +++ b/infra/test/services/mcp-stack.test.ts
-@@ -17,6 +17,8 @@
+@@ -17,6 +17,8 @@ jest.mock("../../lib/utils/python-bundling", () => ({
  const TEST_CONTEXT = {
    resource_prefix: DEFAULT_RESOURCE_PREFIX,
    env: DEFAULT_ENV,
@@ -75,7 +90,7 @@
    context_manager_image_uri:
      "123456789012.dkr.ecr.us-east-1.amazonaws.com/coa-dev:latest",
    "aws:cdk:bundling-stacks": [],
-@@ -101,7 +103,9 @@
+@@ -101,7 +103,9 @@ describe("McpStack", () => {
          EnvironmentVariables: Match.objectLike({
            ROLES_TABLE_NAME: Match.anyValue(),
            RRM_TABLE_NAME: Match.anyValue(),
@@ -86,7 +101,7 @@
            SCL_MCP_MODE: "true",
          }),
        }),
-@@ -247,19 +251,17 @@
+@@ -247,19 +251,17 @@ describe("McpStack", () => {
      expect(neptuneActions).toEqual([]);
    });
  
@@ -115,22 +130,39 @@
    it("grants DynamoDB read for roles/RRM only", () => {
      template.hasResourceProperties("AWS::IAM::Policy", {
        PolicyDocument: {
-@@ -395,3 +397,40 @@
+@@ -395,3 +397,57 @@ describe("McpStack - teardown", () => {
      });
    });
  });
 +
 +describe("McpStack - gateway routing", () => {
-+  function synth(gatewayArn: unknown, gatewayTarget: unknown): Template {
++  function synth(gatewayArn: unknown, gatewayTarget: unknown, withEnv = true): Template {
++    const env = withEnv ? { account: "123456789012", region: "us-east-1" } : undefined;
 +    const app = new cdk.App({ context: { ...TEST_CONTEXT, team_context_gateway_arn: gatewayArn, team_context_gateway_target: gatewayTarget } });
-+    const deps = new cdk.Stack(app, "RouteDeps", { env: { account: "123456789012", region: "us-east-1" } });
++    const deps = new cdk.Stack(app, "RouteDeps", { env });
 +    const vpc = new ec2.Vpc(deps, "Vpc", { maxAzs: 2 });
 +    const table = (name: string) => new dynamodb.Table(deps, name, { partitionKey: { name: "PK", type: dynamodb.AttributeType.STRING } });
 +    return Template.fromStack(new McpStack(app, "RouteMcp", {
-+      env: { account: "123456789012", region: "us-east-1" }, vpc,
++      env, vpc,
 +      rolesTable: table("Roles"), resourceRoleMappingsTable: table("RRM"),
 +    }));
 +  }
++
++  it("checks an environment-agnostic stack against the CLI's target account and region", () => {
++    const saved = [process.env.CDK_DEFAULT_ACCOUNT, process.env.CDK_DEFAULT_REGION];
++    try {
++      process.env.CDK_DEFAULT_ACCOUNT = "123456789012";
++      process.env.CDK_DEFAULT_REGION = "us-east-1";
++      expect(() => synth(TEST_CONTEXT.team_context_gateway_arn, "ContextManager", false)).not.toThrow();
++      process.env.CDK_DEFAULT_ACCOUNT = "999999999999";
++      expect(() => synth(TEST_CONTEXT.team_context_gateway_arn, "ContextManager", false)).toThrow("Invalid Context Manager gateway configuration");
++      delete process.env.CDK_DEFAULT_ACCOUNT;
++      expect(() => synth(TEST_CONTEXT.team_context_gateway_arn, "ContextManager", false)).toThrow("CDK_DEFAULT_ACCOUNT");
++    } finally {
++      if (saved[0] === undefined) delete process.env.CDK_DEFAULT_ACCOUNT; else process.env.CDK_DEFAULT_ACCOUNT = saved[0];
++      if (saved[1] === undefined) delete process.env.CDK_DEFAULT_REGION; else process.env.CDK_DEFAULT_REGION = saved[1];
++    }
++  });
 +
 +  it("routes execution through the configured gateway without a direct runtime ARN", () => {
 +    const template = synth(TEST_CONTEXT.team_context_gateway_arn, "ContextManager");
@@ -156,6 +188,8 @@
 +    expect(() => synth(gatewayArn, target)).toThrow("Invalid Context Manager gateway configuration");
 +  });
 +});
+diff --git a/packages/mcp-server/src/coa_mcp/clients/context_manager.py b/packages/mcp-server/src/coa_mcp/clients/context_manager.py
+index 649f240..d1b0387 100644
 --- a/packages/mcp-server/src/coa_mcp/clients/context_manager.py
 +++ b/packages/mcp-server/src/coa_mcp/clients/context_manager.py
 @@ -1,11 +1,11 @@
@@ -172,7 +206,7 @@
  DB/Neptune/OpenSearch/Bedrock access in the MCP runtime.
  
  Runtime session affinity: AgentCore starts a new runtime session (fresh microVM, cold start plus the CM's
-@@ -20,7 +20,7 @@
+@@ -20,7 +20,7 @@ import asyncio
  import hashlib
  import json
  import os
@@ -181,7 +215,7 @@
  
  import httpx
  import structlog
-@@ -81,16 +81,26 @@
+@@ -81,16 +81,26 @@ def _is_retryable_conflict(status_code: int, body: str) -> bool:
  class ContextManagerClient:
      """Async HTTP client for invoking the Context Manager via AgentCore."""
  
@@ -214,7 +248,7 @@
              timeout=httpx.Timeout(
                  connect=2.0,
                  read=_INVOKE_TIMEOUT_S,
-@@ -100,7 +110,7 @@
+@@ -100,7 +110,7 @@ class ContextManagerClient:
          )
          logger.info(
              "cm_client_initialized",
@@ -223,9 +257,11 @@
              region=region,
          )
  
+diff --git a/packages/mcp-server/src/coa_mcp/server.py b/packages/mcp-server/src/coa_mcp/server.py
+index 0bb59de..0660eab 100644
 --- a/packages/mcp-server/src/coa_mcp/server.py
 +++ b/packages/mcp-server/src/coa_mcp/server.py
-@@ -60,19 +60,15 @@
+@@ -60,19 +60,15 @@ def _get_lambda_client() -> LambdaClient:
  
  
  def _get_cm_client() -> ContextManagerClient:
@@ -252,9 +288,11 @@
      return _cm_client
  
  
+diff --git a/packages/mcp-server/tests/unit/test_context_manager.py b/packages/mcp-server/tests/unit/test_context_manager.py
+index 75536cd..ba13874 100644
 --- a/packages/mcp-server/tests/unit/test_context_manager.py
 +++ b/packages/mcp-server/tests/unit/test_context_manager.py
-@@ -27,7 +27,8 @@
+@@ -27,7 +27,8 @@ from coa_mcp.clients.context_manager import (
  def _make_client() -> ContextManagerClient:
      """Build a client; the SSE layer is mocked per test."""
      return ContextManagerClient(
@@ -264,7 +302,7 @@
          region="us-east-1",
      )
  
-@@ -66,17 +67,35 @@
+@@ -66,15 +67,33 @@ def _mock_sse_response(status_code: int = 200, events: list[dict] | None = None,
  
  @pytest.mark.unit
  class TestContextManagerClientInit:
@@ -288,7 +326,7 @@
 -        assert "arn%3Aaws%3Abedrock-agentcore" in client._url
 -        assert client._url.endswith("/invocations?qualifier=DEFAULT")
 +        assert client._url == "https://tc-0123456789.gateway.bedrock-agentcore.cn-north-1.amazonaws.com.cn/ContextManager/invocations"
- 
++
 +    @pytest.mark.parametrize("gateway,target,account,region", [
 +        ("", "ContextManager", "123456789012", "us-east-1"),
 +        ("arn:aws:bedrock-agentcore:us-east-1:123456789012:gateway/*", "ContextManager", "123456789012", "us-east-1"),
@@ -301,15 +339,15 @@
 +    def test_invalid_configuration_fails_closed(self, gateway, target, account, region):
 +        with pytest.raises(ValueError, match="Invalid Context Manager gateway configuration"):
 +            ContextManagerClient(gateway_arn=gateway, target=target, account=account, region=region)
++
  
-+
-+
+ 
  @pytest.mark.unit
- class TestContextManagerInvoke:
-     @pytest.mark.asyncio
+diff --git a/packages/mcp-server/tests/unit/test_context_manager_timeout.py b/packages/mcp-server/tests/unit/test_context_manager_timeout.py
+index f0d0268..8808a19 100644
 --- a/packages/mcp-server/tests/unit/test_context_manager_timeout.py
 +++ b/packages/mcp-server/tests/unit/test_context_manager_timeout.py
-@@ -15,7 +15,8 @@
+@@ -15,7 +15,8 @@ def test_cm_client_split_timeout():
      from coa_mcp.clients import context_manager as cm
  
      client = cm.ContextManagerClient(
@@ -319,9 +357,11 @@
          region="us-east-1",
      )
      assert isinstance(client._client.timeout, httpx.Timeout)
+diff --git a/packages/mcp-server/tests/unit/test_server.py b/packages/mcp-server/tests/unit/test_server.py
+index 53a9446..86d2d51 100644
 --- a/packages/mcp-server/tests/unit/test_server.py
 +++ b/packages/mcp-server/tests/unit/test_server.py
-@@ -209,23 +209,28 @@
+@@ -209,23 +209,28 @@ class TestClientSingletons:
          assert created == [server.config.aws_region]
  
      def test_cm_client_missing_arn_raises(self, monkeypatch):
@@ -356,7 +396,7 @@
  
  
  @pytest.fixture
-@@ -990,7 +995,8 @@
+@@ -990,7 +995,8 @@ class TestCmTransportErrorsMapped:
  
          monkeypatch.setattr(context_manager.asyncio, "sleep", AsyncMock())
          client = context_manager.ContextManagerClient(
