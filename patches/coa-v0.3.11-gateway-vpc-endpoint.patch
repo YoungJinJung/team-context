@@ -1,0 +1,40 @@
+diff --git a/infra/lib/stacks/foundation/network-stack.ts b/infra/lib/stacks/foundation/network-stack.ts
+index 0dbb7b4..da3552e 100644
+--- a/infra/lib/stacks/foundation/network-stack.ts
++++ b/infra/lib/stacks/foundation/network-stack.ts
+@@ -219,6 +219,15 @@ export class NetworkStack extends SCLStack {
+         service: ec2.InterfaceVpcEndpointAwsService.BEDROCK_AGENTCORE,
+         privateDnsEnabled: true,
+       });
++      // Team Context: the MCP server and data layer call the Team Context
++      // gateway from these subnets. The agentcore endpoint's private zone for
++      // bedrock-agentcore.<region>.amazonaws.com also answers for its
++      // *.gateway subdomain, so without this endpoint the gateway hostname
++      // does not resolve inside the VPC.
++      createdVpc.addInterfaceEndpoint("BedrockAgentCoreGatewayEndpoint", {
++        service: ec2.InterfaceVpcEndpointAwsService.BEDROCK_AGENTCORE_GATEWAY,
++        privateDnsEnabled: true,
++      });
+       createdVpc.addInterfaceEndpoint("CloudWatchLogsEndpoint", {
+         service: ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS,
+         privateDnsEnabled: true,
+diff --git a/infra/test/foundation/network-stack.test.ts b/infra/test/foundation/network-stack.test.ts
+index dba6b0f..e7fbbc7 100644
+--- a/infra/test/foundation/network-stack.test.ts
++++ b/infra/test/foundation/network-stack.test.ts
+@@ -230,6 +230,15 @@ describe("NetworkStack", () => {
+       expect(serviceNames.some((s) => s.includes("ecr.dkr"))).toBe(true);
+     });
+ 
++    it("creates the AgentCore gateway endpoint with private DNS (Team Context)", () => {
++      const template = buildStack();
++      const endpoints = Object.values(template.findResources("AWS::EC2::VPCEndpoint")).filter((e: any) =>
++        JSON.stringify(e.Properties.ServiceName).includes("bedrock-agentcore.gateway"));
++      expect(endpoints).toHaveLength(1);
++      expect(endpoints[0].Properties.PrivateDnsEnabled).toBe(true);
++      expect(endpoints[0].Properties.VpcEndpointType).toBe("Interface");
++    });
++
+     it("creates the additional AWS API interface endpoints for scoped egress", () => {
+       const template = buildStack();
+       const endpoints = template.findResources("AWS::EC2::VPCEndpoint");

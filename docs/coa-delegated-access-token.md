@@ -147,7 +147,7 @@ AgentCore의 allowedClients는 `client_id` 클레임만 비교하는데, Entra v
 1. 완료: Entra `azp` 허용 목록(D5)과 단위 테스트(#122).
 2. 완료: 웹, mcp-proxy, MCP 서버의 액세스 토큰 전환과 두 런타임의 D1 규칙(#123).
 3. 완료: Cognito 리소스 서버와 범위, V2 트리거, 15분 수명(#124), Managed Login 전환(#129), Gateway 스택과 두 단계 배포(#125).
-4. 완료: #104 샌드박스 배포와 시험용 런타임 확인. 위 "샌드박스에서 확인한 것"이 결과이고, Codex 교차 검토 지적도 이번 개정에 반영했다.
+4. 완료: [#104](https://github.com/YoungJinJung/team-context/issues/104) 샌드박스([계획](sandbox.md)) 배포와 시험용 런타임 확인. 위 "샌드박스에서 확인한 것"이 결과이고, Codex 교차 검토 지적도 이번 개정에 반영했다.
 5. 완료: IAM 런타임과 리소스 정책, Gateway IAM target과 이름 접두사 신뢰, 웹·MCP 서버의 사용자 정의 헤더, Context Manager의 토큰 검증(#131). 세션 소유 확인, 기록 재사용 중단, mcp-proxy 토큰 전달(#133). 런타임 점검 스크립트와 `CoaIdentity` 클라이언트 목록(#132). `iam:PassRole` 제한은 운영자가 설정한다.
 6. 진행 중: 14개 패치로 샌드박스를 다시 배포해 웹과 MCP 경로, 직접 호출 차단, 토큰·세션 거절을 확인했다. 갱신·폐기, 두 헤더의 토큰 불일치, Bedrock 모델 권한이 남았고, 그 전에는 비공개 데이터를 넣지 않는다.
 

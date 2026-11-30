@@ -271,3 +271,37 @@ def test_entra_authorized_parties_accept_one_use_iterables(private_key):
 def test_authorized_parties_are_not_silently_ignored_for_cognito():
     with pytest.raises(ValueError, match='^Invalid authentication configuration$'):
         CoaIdentity(COGNITO, AUD, 'us-east-1', SCOPE, 'cognito', True, authorized_parties=[WEB])
+
+
+def _bound_payload(client):
+    now = int(time.time())
+    return {'iss': COGNITO, 'sub': 'cognito-user', 'aud': 'https://api.example.test', 'client_id': client,
+            'token_use': 'access', 'username': 'user', 'scope': SCOPE, 'email': 'u@example.test',
+            'cognito:groups': ['team-a'], 'iat': now - 5, 'exp': now + 300}
+
+
+@pytest.mark.parametrize('client_id', [['webClient', 'mcpClient'], ('webClient', 'mcpClient')])
+def test_resource_bound_mode_accepts_each_listed_client(private_key, client_id):
+    verifier = CoaIdentity(COGNITO, 'https://api.example.test', 'us-east-1', SCOPE, 'cognito', True, client_id=client_id)
+    for client in ('webClient', 'mcpClient'):
+        assert verify(verifier, private_key, _bound_payload(client)) == Principal(COGNITO, 'cognito-user')
+    for client in ('otherClient', 'webclient', None):
+        assert verify(verifier, private_key, _bound_payload(client)) is None
+
+
+@pytest.mark.parametrize('client_id', [['webClient', ''], ['webClient', 1], ['webClient', '../bad'], [['webClient']], {'webClient'}])
+def test_resource_bound_mode_rejects_invalid_client_lists(client_id):
+    with pytest.raises(ValueError, match='^Invalid authentication configuration$'):
+        CoaIdentity(COGNITO, 'https://api.example.test', 'us-east-1', SCOPE, 'cognito', True, client_id=client_id)
+
+
+def test_verify_claims_returns_the_verified_claims(private_key):
+    verifier = CoaIdentity(COGNITO, 'https://api.example.test', 'us-east-1', SCOPE, 'cognito', True, client_id=['webClient', 'mcpClient'])
+    payload = _bound_payload('mcpClient')
+    with patch.object(verifier._authorizer, '_get_jwks', return_value=jwks(private_key)):
+        principal, verified = verifier.verify_claims(signed(private_key, payload))
+        assert principal == Principal(COGNITO, 'cognito-user')
+        assert verified == payload
+        verified['sub'] = 'changed'
+        assert verifier.verify_claims(signed(private_key, payload))[1]['sub'] == 'cognito-user'
+        assert verifier.verify_claims(signed(private_key, {**payload, 'token_use': 'id'})) is None
