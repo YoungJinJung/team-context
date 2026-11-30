@@ -192,6 +192,9 @@ jobs:
             coa-upstream/packages/mcp-server/tests/unit/test_server.py
       - name: Test COA delegated access token stack synthesis
         working-directory: coa-upstream
+        env:
+          # These tests check CloudFormation properties; skip Lambda asset bundling, which needs a full build.
+          CDK_CONTEXT_JSON: '{"aws:cdk:bundling-stacks": []}'
         run: pnpm --filter coa-infra exec jest test/services/serve-stack.test.ts test/services/mcp-stack.test.ts test/foundation/web-stack.test.ts --runInBand --coverage=false
       - name: Test COA web delegated access token requests
         working-directory: coa-upstream/packages/web-app
