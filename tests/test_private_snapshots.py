@@ -142,7 +142,8 @@ def test_cli_explicit_gitlab_provider_for_listing_and_removal():
         remove.assert_called_once_with(42,'gitlab')
 
 
-def test_prune_preview_and_conditional_removal(capsys):
+@pytest.mark.parametrize("conflict_status", [409, 412])
+def test_prune_preview_and_conditional_removal(capsys, conflict_status):
     from datetime import datetime, timedelta, timezone
     from unittest.mock import call
 
@@ -162,7 +163,7 @@ def test_prune_preview_and_conditional_removal(capsys):
         {'Contents': [{'Key': 'private/github/10.json', 'LastModified': old, 'ETag': '"second"'}]},
     ]
     s3.delete_object.side_effect = [
-        ClientError({'ResponseMetadata': {'HTTPStatusCode': 412}}, 'DeleteObject'),
+        ClientError({'ResponseMetadata': {'HTTPStatusCode': conflict_status}}, 'DeleteObject'),
         {},
     ]
 
@@ -176,11 +177,13 @@ def test_prune_preview_and_conditional_removal(capsys):
         call(Bucket='team-context-records', Key='private/github/8.json', IfMatch='"first"'),
         call(Bucket='team-context-records', Key='private/github/10.json', IfMatch='"second"'),
     ]
-    assert 'Skipped 8' in capsys.readouterr().out
+    assert capsys.readouterr().out.splitlines() == [
+        'Skipped 8: snapshot changed.', 'Removal requested for 10.',
+    ]
     s3.get_object.assert_not_called()
 
 
-@pytest.mark.parametrize('days', ['0', '-1', '36501', '1.5'])
+@pytest.mark.parametrize('days', ['0', '-1', '36501', '1.5', '00030', '9'*20])
 def test_bad_prune_retention_never_accesses_storage(days):
     with patch.object(snapshots, 'clients') as clients, pytest.raises(SystemExit):
         snapshots.main(['prune', '--provider', 'github', '--older-than-days', days, '--confirm'])
@@ -202,4 +205,43 @@ def test_prune_does_not_delete_if_listing_fails_partway():
     s3.get_paginator.return_value.paginate.return_value = pages()
     with patch.object(snapshots, 'clients', return_value=(s3, Mock())), pytest.raises(OSError):
         snapshots.prune(1, 'gitlab', confirm=True)
+    s3.delete_object.assert_not_called()
+
+
+@pytest.mark.parametrize('days', [False, '30', 0, 36501])
+def test_prune_rejects_invalid_retention_before_accessing_storage(days):
+    with patch.object(snapshots, 'clients') as clients:
+        with pytest.raises(ValueError, match='^Retention must be between 1 and 36500 days$'):
+            snapshots.prune(days, 'github')
+    clients.assert_not_called()
+
+
+@pytest.mark.parametrize('argv', [
+    ['prune', '--older-than-days', '30'],
+    ['prune', '--provider', 'github'],
+    ['prune', '--provider', 'other', '--older-than-days', '30'],
+])
+def test_prune_requires_explicit_provider_and_retention(argv):
+    with patch.object(snapshots, 'clients') as clients, pytest.raises(SystemExit) as error:
+        snapshots.main(argv)
+    assert error.value.code == 2
+    clients.assert_not_called()
+
+
+def test_prune_defaults_to_preview_and_excludes_exact_retention_boundary(capsys):
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    cutoff = now - timedelta(days=36500)
+    s3 = Mock()
+    s3.get_paginator.return_value.paginate.return_value = [{'Contents': [
+        {'Key': 'private/github/8.json', 'LastModified': cutoff, 'ETag': '"boundary"'},
+        {'Key': 'private/github/9.json', 'LastModified': cutoff - timedelta(seconds=1), 'ETag': '"old"'},
+    ]}]
+    with patch.object(snapshots, 'clients', return_value=(s3, Mock())), patch.object(snapshots, 'datetime') as clock:
+        clock.now.return_value = now
+        snapshots.prune(36500, 'github')
+
+    clock.now.assert_called_once_with(timezone.utc)
+    assert capsys.readouterr().out == '9\n'
     s3.delete_object.assert_not_called()
