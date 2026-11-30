@@ -1,0 +1,413 @@
+diff --git a/infra/lib/stacks/foundation/idp-authentication-stack.ts b/infra/lib/stacks/foundation/idp-authentication-stack.ts
+index 80e4b86..ba5ce7f 100644
+--- a/infra/lib/stacks/foundation/idp-authentication-stack.ts
++++ b/infra/lib/stacks/foundation/idp-authentication-stack.ts
+@@ -3,10 +3,12 @@
+ 
+ import * as cdk from "aws-cdk-lib";
+ import * as cognito from "aws-cdk-lib/aws-cognito";
++import * as lambda from "aws-cdk-lib/aws-lambda";
+ import * as ssm from "aws-cdk-lib/aws-ssm";
+ import { Construct } from "constructs";
+ import { SCLStack } from "../../constructs/scl-stack";
+ import { UserPoolUser } from "../../constructs/user-pool-user";
++import { ACCESS_TOKEN_EMAIL_HANDLER, delegatedAccessToken } from "../services/team-context-access-token";
+ import { resolveContext } from "../../context";
+ import {
+   CTX_IDP_TYPE,
+@@ -242,6 +244,35 @@ export class IdpAuthenticationStack extends SCLStack {
+       customAttributes: props?.cognitoCustomAttributes,
+     });
+ 
++    // Team Context: the resource server whose scope the Context Manager and MCP
++    // runtimes require. Its identifier is the resource URL bound into `aud`.
++    const accessToken = delegatedAccessToken(this.node);
++    const scopePrefix = `${accessToken.resourceUrl}/`;
++    const scopeName = accessToken.scope.startsWith(scopePrefix) ? accessToken.scope.slice(scopePrefix.length) : "";
++    if (!/^[A-Za-z0-9._-]{1,256}$/.test(scopeName)) {
++      throw new Error("team_context_scope must be <team_context_resource_url>/<scope name>");
++    }
++    const sourceRead = new cognito.ResourceServerScope({
++      scopeName,
++      scopeDescription: "Read private Team Context sources as the signed-in user",
++    });
++    const teamContextServer = this.userPool.addResourceServer("TeamContextResourceServer", {
++      identifier: accessToken.resourceUrl,
++      userPoolResourceServerName: this.prefixed("team-context"),
++      scopes: [sourceRead],
++    });
++    const teamContextScope = cognito.OAuthScope.resourceServer(teamContextServer, sourceRead);
++    this.userPool.addTrigger(
++      cognito.UserPoolOperation.PRE_TOKEN_GENERATION_CONFIG,
++      new lambda.Function(this, "TeamContextAccessTokenEmail", {
++        runtime: lambda.Runtime.NODEJS_22_X,
++        handler: "index.handler",
++        code: lambda.Code.fromInline(ACCESS_TOKEN_EMAIL_HANDLER),
++        timeout: cdk.Duration.seconds(5),
++      }),
++      cognito.LambdaVersion.V2_0,
++    );
++
+     // Hoisted into a named constant because it is also published to SSM below,
+     // for the web stack's CSP. Keep it a plain synth-time string (prefix +
+     // account, both resolved) so the consumer can interpolate it into an origin.
+@@ -308,6 +339,7 @@ export class IdpAuthenticationStack extends SCLStack {
+           cognito.OAuthScope.OPENID,
+           cognito.OAuthScope.EMAIL,
+           cognito.OAuthScope.PROFILE,
++          teamContextScope,
+         ],
+         callbackUrls,
+         logoutUrls,
+@@ -315,6 +347,9 @@ export class IdpAuthenticationStack extends SCLStack {
+       preventUserExistenceErrors: true,
+       refreshTokenValidity:
+         props?.refreshTokenValidity ?? cdk.Duration.hours(12),
++      // Team Context: offline-validated access tokens stay valid until they
++      // expire, so keep them short; the web app renews them silently.
++      accessTokenValidity: cdk.Duration.minutes(15),
+     });
+ 
+     this.clientId = this.userPoolClient.userPoolClientId;
+@@ -336,6 +371,7 @@ export class IdpAuthenticationStack extends SCLStack {
+           cognito.OAuthScope.OPENID,
+           cognito.OAuthScope.EMAIL,
+           cognito.OAuthScope.PROFILE,
++          teamContextScope,
+         ],
+         callbackUrls: ["http://localhost:9876/oauth/callback"],
+         logoutUrls: ["http://localhost:9876/"],
+diff --git a/infra/lib/stacks/foundation/web-stack.ts b/infra/lib/stacks/foundation/web-stack.ts
+index 1468873..007ba30 100644
+--- a/infra/lib/stacks/foundation/web-stack.ts
++++ b/infra/lib/stacks/foundation/web-stack.ts
+@@ -375,7 +375,11 @@ export class WebStack extends SCLStack {
+               ...(this.envName === "dev" ? ["ALLOW_USER_PASSWORD_AUTH"] : []),
+             ],
+             AllowedOAuthFlows: ["code"],
+-            AllowedOAuthScopes: ["email", "openid", "profile"],
++            // Team Context: must mirror the auth stack's resource server scope
++            // and access token lifetime, or this replacement strips them.
++            AllowedOAuthScopes: ["email", "openid", "profile", delegatedAccessToken(this.node).scope],
++            AccessTokenValidity: 15,
++            TokenValidityUnits: { AccessToken: "minutes" },
+             // Must mirror idp-authentication-stack.ts addClient()
+             // supportedIdentityProviders. A hardcoded ["COGNITO"] here removed
+             // every SAML/OIDC provider from the web client. The names are also
+diff --git a/infra/lib/stacks/services/team-context-access-token.ts b/infra/lib/stacks/services/team-context-access-token.ts
+index f9b86d3..eadc5b0 100644
+--- a/infra/lib/stacks/services/team-context-access-token.ts
++++ b/infra/lib/stacks/services/team-context-access-token.ts
+@@ -5,6 +5,19 @@ import { Node } from "constructs";
+ const RESOURCE_URL = /^https:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(\/[A-Za-z0-9._~-]+)*\/?$/;
+ const SCOPE = /^[A-Za-z0-9._~:/-]{1,256}$/;
+ 
++/**
++ * Cognito pre token generation (V2) handler. COA grants are keyed by the
++ * token's email, so copy the email into the access token only when Cognito
++ * has verified it; otherwise the claim stays absent and COA denies access.
++ */
++export const ACCESS_TOKEN_EMAIL_HANDLER = `exports.handler = async (event) => {
++  const attributes = (event.request && event.request.userAttributes) || {};
++  if (attributes.email_verified === "true" && typeof attributes.email === "string" && attributes.email) {
++    event.response = { claimsAndScopeOverrideDetails: { accessTokenGeneration: { claimsToAddOrOverride: { email: attributes.email } } } };
++  }
++  return event;
++};`;
++
+ export interface DelegatedAccessToken {
+   /** RFC 8707 resource bound into the access token's `aud`. */
+   readonly resourceUrl: string;
+diff --git a/infra/test/foundation/auth-stack.test.ts b/infra/test/foundation/auth-stack.test.ts
+index 9e4550a..9054f19 100644
+--- a/infra/test/foundation/auth-stack.test.ts
++++ b/infra/test/foundation/auth-stack.test.ts
+@@ -5,12 +5,15 @@ import * as cdk from "aws-cdk-lib";
+ import * as cognito from "aws-cdk-lib/aws-cognito";
+ import { Template, Match } from "aws-cdk-lib/assertions";
+ import { IdpAuthenticationStack } from "../../lib/stacks/foundation";
++import { ACCESS_TOKEN_EMAIL_HANDLER } from "../../lib/stacks/services/team-context-access-token";
+ import { IdpType, IdpAuthenticationStackProps } from "../../lib/types";
+ import { DEFAULT_RESOURCE_PREFIX, DEFAULT_ENV } from "../../lib/constants";
+ 
+ const TEST_CONTEXT = {
+   resource_prefix: DEFAULT_RESOURCE_PREFIX,
+   env: DEFAULT_ENV,
++  team_context_resource_url: "https://tc-0123456789.gateway.bedrock-agentcore.us-east-1.amazonaws.com",
++  team_context_scope: "https://tc-0123456789.gateway.bedrock-agentcore.us-east-1.amazonaws.com/source.read",
+ };
+ 
+ describe("IdpAuthenticationStack (Cognito)", () => {
+@@ -32,7 +35,7 @@ describe("IdpAuthenticationStack (Cognito)", () => {
+   test("creates User Pool Client with OAuth and default refresh token", () => {
+     template.hasResourceProperties("AWS::Cognito::UserPoolClient", {
+       AllowedOAuthFlows: ["code"],
+-      AllowedOAuthScopes: ["openid", "email", "profile"],
++      AllowedOAuthScopes: ["openid", "email", "profile", Match.anyValue()],
+       RefreshTokenValidity: 720,
+       TokenValidityUnits: Match.objectLike({ RefreshToken: "minutes" }),
+     });
+@@ -471,3 +474,81 @@ describe("IdpAuthenticationStack (hosted-UI domain prefix)", () => {
+     expect(param!.Properties.Value).toEqual(domain.Properties.Domain);
+   });
+ });
++
++
++describe("IdpAuthenticationStack (Team Context access tokens)", () => {
++  const resource = TEST_CONTEXT.team_context_resource_url;
++  let template: Template;
++
++  beforeAll(() => {
++    template = Template.fromStack(new IdpAuthenticationStack(new cdk.App({ context: TEST_CONTEXT }), "TokenAuth"));
++  });
++
++  test("defines the resource server whose scope the runtimes require", () => {
++    template.hasResourceProperties("AWS::Cognito::UserPoolResourceServer", {
++      Identifier: resource,
++      Scopes: [Match.objectLike({ ScopeName: "source.read" })],
++    });
++  });
++
++  test("lets both app clients request the scope", () => {
++    const [server] = Object.keys(template.findResources("AWS::Cognito::UserPoolResourceServer"));
++    const clients = Object.values(template.findResources("AWS::Cognito::UserPoolClient"));
++    expect(clients).toHaveLength(2);
++    for (const client of clients) {
++      expect(client.Properties.AllowedOAuthScopes).toContainEqual({ "Fn::Join": ["", [{ Ref: server }, "/source.read"]] });
++    }
++  });
++
++  test("keeps the web client's access tokens short-lived", () => {
++    template.hasResourceProperties("AWS::Cognito::UserPoolClient", {
++      ClientName: `${DEFAULT_RESOURCE_PREFIX}-${DEFAULT_ENV}-client`,
++      AccessTokenValidity: 15,
++      TokenValidityUnits: Match.objectLike({ AccessToken: "minutes" }),
++    });
++  });
++
++  test("adds a verified email to access tokens with a V2 pre token generation trigger", () => {
++    template.hasResourceProperties("AWS::Cognito::UserPool", {
++      LambdaConfig: { PreTokenGenerationConfig: { LambdaArn: Match.anyValue(), LambdaVersion: "V2_0" } },
++    });
++    template.hasResourceProperties("AWS::Lambda::Function", {
++      Code: { ZipFile: ACCESS_TOKEN_EMAIL_HANDLER },
++      Handler: "index.handler",
++    });
++  });
++
++  test.each([
++    [{ email: "a@example.com", email_verified: "true" }, { email: "a@example.com" }],
++    [{ email: "a@example.com", email_verified: "false" }, undefined],
++    [{ email: "a@example.com" }, undefined],
++    [{ email: "", email_verified: "true" }, undefined],
++    [{ email_verified: "true" }, undefined],
++  ])("copies only a verified email (%o)", async (userAttributes, claims) => {
++    const module = { exports: {} as { handler?: (event: unknown) => Promise<{ response: unknown }> } };
++    new Function("exports", "module", ACCESS_TOKEN_EMAIL_HANDLER)(module.exports, module);
++    const event = await module.exports.handler!({ request: { userAttributes }, response: {} });
++    expect(event.response).toEqual(
++      claims ? { claimsAndScopeOverrideDetails: { accessTokenGeneration: { claimsToAddOrOverride: claims } } } : {},
++    );
++  });
++
++  test.each([
++    { team_context_scope: "team-context/source.read" },
++    { team_context_scope: `${resource}/` },
++    { team_context_scope: `${resource}/source read` },
++    { team_context_resource_url: undefined },
++  ])("rejects a scope outside the resource server %o", (changes) => {
++    const app = new cdk.App({ context: { ...TEST_CONTEXT, ...changes } });
++    expect(() => new IdpAuthenticationStack(app, "BadToken")).toThrow(/team_context_(scope|resource_url)/);
++  });
++
++  test("OIDC mode creates no resource server", () => {
++    const app = new cdk.App({ context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: DEFAULT_ENV } });
++    const oidc = Template.fromStack(new IdpAuthenticationStack(app, "TokenOidc", {
++      idpType: IdpType.OIDC,
++      oidcSettings: { clientId: "client", issuerUrl: "https://idp.example.test" },
++    }));
++    oidc.resourceCountIs("AWS::Cognito::UserPoolResourceServer", 0);
++  });
++});
+diff --git a/infra/test/foundation/user-pool-user.test.ts b/infra/test/foundation/user-pool-user.test.ts
+index 77d3b91..e20f0c6 100644
+--- a/infra/test/foundation/user-pool-user.test.ts
++++ b/infra/test/foundation/user-pool-user.test.ts
+@@ -6,7 +6,11 @@ import * as cognito from "aws-cdk-lib/aws-cognito";
+ import { Template, Match } from "aws-cdk-lib/assertions";
+ import { UserPoolUser } from "../../lib/constructs/user-pool-user";
+ 
+-const TEST_CONTEXT = { resource_prefix: "coa", env: "dev" };
++const TEST_CONTEXT = {
++  resource_prefix: "coa", env: "dev",
++  team_context_resource_url: "https://tc-0123456789.gateway.bedrock-agentcore.us-east-1.amazonaws.com",
++  team_context_scope: "https://tc-0123456789.gateway.bedrock-agentcore.us-east-1.amazonaws.com/source.read",
++};
+ 
+ function buildStack(
+   userDetails = {
+diff --git a/infra/test/foundation/web-stack.test.ts b/infra/test/foundation/web-stack.test.ts
+index 7e09ab2..19ad66b 100644
+--- a/infra/test/foundation/web-stack.test.ts
++++ b/infra/test/foundation/web-stack.test.ts
+@@ -15,6 +15,11 @@ import {
+ import { DEFAULT_RESOURCE_PREFIX } from "../../lib/constants";
+ import { IdpType, IdpAuthenticationStackProps } from "../../lib/types";
+ 
++const TOKEN_CONTEXT = {
++  team_context_resource_url: "https://tc-0123456789.gateway.bedrock-agentcore.us-east-1.amazonaws.com",
++  team_context_scope: "https://tc-0123456789.gateway.bedrock-agentcore.us-east-1.amazonaws.com/source.read",
++};
++
+ const BASE_PROPS = {
+   isCognitoMode: true,
+ };
+@@ -47,9 +52,21 @@ describe("WebStack (Cognito ExplicitAuthFlows parity)", () => {
+     return parts.filter((p): p is string => typeof p === "string").join("");
+   }
+ 
++  test("UpdateCognitoCallbacks keeps the Team Context scope and access token lifetime", () => {
++    const app = new cdk.App({
++      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT, env: "prod" },
++    });
++    const template = Template.fromStack(new WebStack(app, "TestWebTokenScope", BASE_PROPS));
++    const literals = joinedCallLiterals(Object.values(template.findResources("Custom::AWS"))[0]);
++    expect(literals).toContain(
++      `"AllowedOAuthScopes":["email","openid","profile","${TOKEN_CONTEXT.team_context_scope}"]`,
++    );
++    expect(literals).toContain('"AccessTokenValidity":15,"TokenValidityUnits":{"AccessToken":"minutes"}');
++  });
++
+   test("dev: UpdateCognitoCallbacks includes ALLOW_USER_PASSWORD_AUTH", () => {
+     const app = new cdk.App({
+-      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "dev" },
++      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT, env: "dev" },
+     });
+     const template = Template.fromStack(
+       new WebStack(app, "TestWebDev", BASE_PROPS),
+@@ -66,7 +83,7 @@ describe("WebStack (Cognito ExplicitAuthFlows parity)", () => {
+ 
+   test("prod: UpdateCognitoCallbacks does NOT include ALLOW_USER_PASSWORD_AUTH", () => {
+     const app = new cdk.App({
+-      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "prod" },
++      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT, env: "prod" },
+     });
+     const template = Template.fromStack(
+       new WebStack(app, "TestWebProd", BASE_PROPS),
+@@ -84,7 +101,7 @@ describe("WebStack (Cognito ExplicitAuthFlows parity)", () => {
+ 
+   test("customDomain still patches Cognito callbacks with the custom UI domain (auth flows unaffected)", () => {
+     const app = new cdk.App({
+-      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "dev" },
++      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT, env: "dev" },
+     });
+     const template = Template.fromStack(
+       new WebStack(app, "TestWebCustomDomain", {
+@@ -116,7 +133,7 @@ describe("WebStack (Cognito ExplicitAuthFlows parity)", () => {
+   // so the hosted login page lost its "sign in with your company" button.
+   test("Cognito-only: UpdateCognitoCallbacks sends just COGNITO", () => {
+     const app = new cdk.App({
+-      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "dev" },
++      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT, env: "dev" },
+     });
+     const template = Template.fromStack(
+       new WebStack(app, "TestWebCognitoOnly", BASE_PROPS),
+@@ -130,7 +147,7 @@ describe("WebStack (Cognito ExplicitAuthFlows parity)", () => {
+ 
+   test("federated: UpdateCognitoCallbacks keeps the SAML and OIDC providers", () => {
+     const app = new cdk.App({
+-      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "dev" },
++      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT, env: "dev" },
+     });
+     const template = Template.fromStack(
+       new WebStack(app, "TestWebFederated", {
+@@ -170,7 +187,7 @@ describe("WebStack (Cognito ExplicitAuthFlows parity)", () => {
+       ],
+     };
+     const app = new cdk.App({
+-      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "dev" },
++      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT, env: "dev" },
+     });
+     const authStack = new IdpAuthenticationStack(
+       app,
+@@ -212,7 +229,7 @@ describe("WebStack CloudFront WAF WebACL", () => {
+ 
+   test("uses a provided CloudFront WebACL ARN directly (no SSM reader)", () => {
+     const app = new cdk.App({
+-      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "dev" },
++      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT, env: "dev" },
+     });
+     const arn = "arn:aws:wafv2:us-east-1:123456789012:global/webacl/byo-cf/def";
+     const template = Template.fromStack(
+@@ -231,7 +248,7 @@ describe("WebStack CloudFront WAF WebACL", () => {
+ 
+   test("auto-create path reads the WebACL ARN from us-east-1 SSM via a custom resource", () => {
+     const app = new cdk.App({
+-      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "dev" },
++      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT, env: "dev" },
+     });
+     const template = Template.fromStack(
+       new WebStack(app, "TestWebAutoWaf", {
+@@ -370,7 +387,7 @@ describe("WebStack runtime-config.json artifact (end-to-end)", () => {
+     const outdir = fs.mkdtempSync(path.join(os.tmpdir(), "synth-"));
+     const app = new cdk.App({
+       outdir,
+-      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "dev" },
++      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT, env: "dev" },
+     });
+     new WebStack(app, "TestWebArtifact", { isCognitoMode: true });
+     app.synth();
+@@ -402,7 +419,7 @@ describe("WebStack runtime-config.json artifact (end-to-end)", () => {
+       const app = new cdk.App({
+         outdir,
+         context: {
+-          resource_prefix: DEFAULT_RESOURCE_PREFIX,
++          resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT,
+           env: "dev",
+           ...extra,
+         },
+@@ -445,7 +462,7 @@ describe("WebStack (CSP hosted-UI origin)", () => {
+     // include the hosted-UI suffix around the resolved prefix. A plain string here
+     // would mean the origin was dropped at synth, which is the bug.
+     const app = new cdk.App({
+-      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "prod" },
++      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT, env: "prod" },
+     });
+     const template = Template.fromStack(
+       new WebStack(app, "TestWebCsp", { isCognitoMode: true }),
+@@ -468,7 +485,7 @@ describe("WebStack (CSP hosted-UI origin)", () => {
+ 
+   test("reads the hosted-UI prefix from the auth stack's parameter", () => {
+     const app = new cdk.App({
+-      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "prod" },
++      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT, env: "prod" },
+     });
+     const template = Template.fromStack(
+       new WebStack(app, "TestWebCspParam", { isCognitoMode: true }),
+@@ -501,7 +518,7 @@ describe("WebStack (CSP hosted-UI origin)", () => {
+ 
+   test("direct-OIDC mode neither reads the parameter nor widens the CSP", () => {
+     const app = new cdk.App({
+-      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "prod" },
++      context: { resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT, env: "prod" },
+     });
+     const template = Template.fromStack(
+       new WebStack(app, "TestWebCspOidc", { isCognitoMode: false }),
+@@ -516,7 +533,7 @@ describe("WebStack (CSP hosted-UI origin)", () => {
+     const custom = "default-src 'none'; script-src 'self'";
+     const app = new cdk.App({
+       context: {
+-        resource_prefix: DEFAULT_RESOURCE_PREFIX,
++        resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT,
+         env: "prod",
+       },
+     });
+@@ -537,7 +554,7 @@ describe("WebStack - gateway routing", () => {
+   const runtime = "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/cm-0123456789";
+   const resource = "https://tc-0123456789.gateway.bedrock-agentcore.us-east-1.amazonaws.com";
+   const context = {
+-    resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "dev", team_context_gateway_arn: gateway, team_context_gateway_target: "ContextManager",
++    resource_prefix: DEFAULT_RESOURCE_PREFIX, ...TOKEN_CONTEXT, env: "dev", team_context_gateway_arn: gateway, team_context_gateway_target: "ContextManager",
+     team_context_resource_url: resource, team_context_scope: "team-context/source.read",
+   };
+ 
