@@ -270,3 +270,11 @@ jobs:
         run: pnpm exec vitest run --coverage
       - name: Test session and history hardening mutations
         run: python3 tests/coa_session_history_mutations.py coa-upstream
+      - name: Apply COA gateway VPC endpoint patch
+        run: git -C coa-upstream apply "$GITHUB_WORKSPACE/patches/coa-v0.3.11-gateway-vpc-endpoint.patch"
+      - name: Test COA gateway VPC endpoint synthesis
+        working-directory: coa-upstream
+        env:
+          # These tests check CloudFormation properties; skip Lambda asset bundling, which needs a full build.
+          CDK_CONTEXT_JSON: '{"aws:cdk:bundling-stacks": []}'
+        run: pnpm --filter coa-infra exec jest test/foundation/network-stack.test.ts --runInBand --coverage=false
