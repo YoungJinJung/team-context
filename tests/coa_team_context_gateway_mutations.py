@@ -24,6 +24,7 @@ MUTATIONS = {
     'target_unchecked_name': (SERVE, ' || !/^(?:[0-9a-zA-Z]-?){1,100}$/.test(gatewayTarget)', ''),
     'app_services_without_gateway': (APP, '    app.synth();\n    return;\n  }\n  const guardrail', '  }\n  const guardrail'),
     'app_gateway_before_auth': (APP, '  teamContextGateway.addDependency(auth);', '  // no dependency on auth'),
+    'app_serve_destroyed_after_gateway': (APP, '  serve.addDependency(teamContextGateway);\n', ''),
 }
 
 

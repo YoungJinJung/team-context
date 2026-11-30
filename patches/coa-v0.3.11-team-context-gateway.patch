@@ -1,5 +1,5 @@
 diff --git a/infra/bin/app.ts b/infra/bin/app.ts
-index 6ecad77..1811247 100644
+index 6ecad77..4180a89 100644
 --- a/infra/bin/app.ts
 +++ b/infra/bin/app.ts
 @@ -48,6 +48,7 @@ import {
@@ -29,6 +29,16 @@ index 6ecad77..1811247 100644
 +  }
    const guardrail = new GuardrailStack(app, `${stackPrefix}-guardrail`);
    const storage = new StorageStack(app, `${stackPrefix}-storage`, {
+     network,
+@@ -419,6 +433,9 @@ async function deploy(): Promise<void> {
+   });
+   serve.addDependency(smusDomain); // needs /namespace/namespaces-table-name SSM param
+   serve.addDependency(auth); // needs /issuer, /userpool-client-id, /mcp-client-id SSM params
++  // Team Context: serve owns the gateway target and the gateway role's invoke grant,
++  // so it must deploy after the gateway stack and be destroyed before it.
++  serve.addDependency(teamContextGateway);
+ 
+   const sources = new SourcesStack(app, `${stackPrefix}-sources`, {
      network,
 diff --git a/infra/lib/stacks/services/index.ts b/infra/lib/stacks/services/index.ts
 index c8dd80a..8c138c3 100644
@@ -283,10 +293,10 @@ index 0000000..33bb207
 +});
 diff --git a/infra/test/team-context-gateway-app.test.ts b/infra/test/team-context-gateway-app.test.ts
 new file mode 100644
-index 0000000..a2aaaa2
+index 0000000..7fb28cb
 --- /dev/null
 +++ b/infra/test/team-context-gateway-app.test.ts
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,35 @@
 +// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 +// SPDX-License-Identifier: Apache-2.0
 +import * as fs from "fs";
@@ -315,5 +325,10 @@ index 0000000..a2aaaa2
 +    expect(ret).toBeGreaterThan(guard);
 +    expect(ret).toBeLessThan(firstService);
 +    expect(source.slice(guard, ret)).toContain("app.synth();");
++  });
++
++  it("destroys the serve stack, which owns the gateway target, before the gateway", () => {
++    // A gateway with targets cannot be deleted, and the serve stack also grants the gateway role.
++    expect(source).toContain("serve.addDependency(teamContextGateway);");
 +  });
 +});
