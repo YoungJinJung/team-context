@@ -96,7 +96,7 @@ AgentCore의 allowedClients는 `client_id` 클레임만 비교하는데, Entra v
 1. 이 저장소: Entra `azp` 허용 목록(D5)과 그 단위 테스트는 구현했다. `CoaIdentity`의 Entra 모드는 `authorized_parties` 없이는 생성되지 않는다. 남은 일은 위 표에서 단위 테스트로 확인할 수 있는 나머지 행이다.
 2. COA 패치(`patches/coa-v0.3.11-delegated-access-token.patch`): 웹과 mcp-proxy의 액세스 토큰 전환, MCP 서버의 대상·클라이언트·범위 검증, 두 런타임 authorizer의 D1 규칙을 구현했다. data-layer는 별도 차단 코드 없이 런타임 authorizer가 ID 토큰을 거절해 실패한다. 이 패치는 Cognito 설정(3단계) 없이 배포하면 로그인이 실패한다.
 3. Cognito(`patches/coa-v0.3.11-cognito-access-token-scope.patch`): 리소스 서버와 범위, 두 앱 클라이언트의 범위 허용, 검증된 email만 액세스 토큰에 넣는 V2 트리거, 웹 클라이언트 15분 수명을 구현했다. web-stack이 클라이언트 설정을 통째로 교체하는 호출도 같은 값을 보내게 고쳤다. MCP 클라이언트는 프록시가 세션 중 갱신하지 않아 24시간 수명을 유지한다. Gateway는 `patches/coa-v0.3.11-team-context-gateway.patch`로 따로 구현했다. 런타임과 같은 인바운드 규칙을 쓰고, Context Manager target은 `JWT_PASSTHROUGH`로 사용자 토큰을 그대로 넘긴다. Gateway ARN이 배포 후에야 정해지므로 배포는 두 단계로 나뉜다.
-4. [#104](https://github.com/YoungJinJung/team-context/issues/104) 샌드박스에서 거절 표와 갱신·폐기를 실제로 검증. 이 단계 전에는 비공개 데이터를 넣지 않는다.
+4. [#104](https://github.com/YoungJinJung/team-context/issues/104) 샌드박스([계획](sandbox.md))에서 거절 표와 갱신·폐기를 실제로 검증. 이 단계 전에는 비공개 데이터를 넣지 않는다.
 
 ## 결정이 필요한 것
 
