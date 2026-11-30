@@ -35,10 +35,11 @@ COA가 ID 토큰을 고집한 데에도 이유가 있다. Context Manager와 con
 | 웹 Playground 질의 | 샌드박스 배포 | CORS preflight와 Gateway를 통과해 Context Manager가 사용자를 식별하고 단계를 스트리밍. 답변 생성은 계정에 Bedrock 모델 권한이 없어 실패 |
 | 사용자 정의 헤더 없음, 형식 오류, 서명 변조 | 샌드박스 배포 | Context Manager가 403. 토큰 없는 요청은 Gateway가 401 |
 | 남의 세션 ID로 질의 | 샌드박스 배포 | 서버가 새 세션 ID를 발급 |
+| MCP 도구 호출 | 샌드박스 배포 | 처음에는 VPC 안에서 Gateway 주소가 풀리지 않아 실패. Gateway VPC 엔드포인트를 더한 뒤 mcp-proxy, MCP 런타임, MCP 서버, Gateway를 거쳐 Context Manager가 토큰을 검증하고 Neptune 조회까지 성공 |
 
 처음 설계는 Gateway가 사용자 토큰을 그대로 넘기고 런타임이 Gateway에서 온 요청만 받는 조합(`JWT_PASSTHROUGH`와 `allowedWorkloadConfiguration`)을 전제로 했다. 실제 AWS에서는 이 조합이 transaction token이 없다는 이유로 거절되었고, 문서에는 지원 여부가 나오지 않는다. **그래서 우회 차단은 IAM 리소스 정책으로, 사용자 신원 전달은 사용자 정의 헤더로 나눠 맡긴다.** 이 조합이 동작한다는 것은 시험용 런타임으로 확인했다.
 
-13개 패치를 배포한 뒤에는 웹의 실제 Gateway 호출이 사용자 정의 헤더를 실어 CORS preflight와 Gateway를 지나 Context Manager까지 닿는 것을 확인했다. 아직 확인하지 못한 것은 MCP 서버를 거치는 경로, refresh token 갱신과 폐기, 두 헤더에 서로 다른 사용자의 토큰을 넣은 경우다. 또 이 계정은 Bedrock에서 Claude 모델을 쓸 수 없어 답변 생성까지 이어지지 않았다. 이 항목이 끝나기 전에는 이 표를 비공개 데이터를 넣어도 된다는 근거로 쓰지 않는다.
+13개 패치를 배포한 뒤 웹의 실제 Gateway 호출이 사용자 정의 헤더를 실어 CORS preflight와 Gateway를 지나 Context Manager에 닿았다. MCP 경로는 VPC 안에서 Gateway 주소가 풀리지 않아 처음에 막혔고, Gateway 전용 VPC 엔드포인트를 더한 뒤 끝까지 통과했다(#134). 남은 것은 refresh token 갱신과 폐기, 두 헤더에 다른 사용자의 토큰을 넣은 경우, 그리고 Bedrock 모델 권한이 없어 확인하지 못한 답변 생성이다. 그 전에는 이 표를 비공개 데이터의 근거로 쓰지 않는다.
 
 ## 설계 결정
 
@@ -148,7 +149,7 @@ AgentCore의 allowedClients는 `client_id` 클레임만 비교하는데, Entra v
 3. 완료: Cognito 리소스 서버와 범위, V2 트리거, 15분 수명(#124), Managed Login 전환(#129), Gateway 스택과 두 단계 배포(#125).
 4. 완료: #104 샌드박스 배포와 시험용 런타임 확인. 위 "샌드박스에서 확인한 것"이 결과이고, Codex 교차 검토 지적도 이번 개정에 반영했다.
 5. 완료: IAM 런타임과 리소스 정책, Gateway IAM target과 이름 접두사 신뢰, 웹·MCP 서버의 사용자 정의 헤더, Context Manager의 토큰 검증(#131). 세션 소유 확인, 기록 재사용 중단, mcp-proxy 토큰 전달(#133). 런타임 점검 스크립트와 `CoaIdentity` 클라이언트 목록(#132). `iam:PassRole` 제한은 운영자가 설정한다.
-6. 진행 중: 13개 패치로 샌드박스를 다시 배포해 위 표의 항목을 확인했다. MCP 서버 경로, 갱신·폐기, 두 헤더의 토큰 불일치, Bedrock 모델 권한이 남았고, 그 전에는 비공개 데이터를 넣지 않는다.
+6. 진행 중: 14개 패치로 샌드박스를 다시 배포해 웹과 MCP 경로, 직접 호출 차단, 토큰·세션 거절을 확인했다. 갱신·폐기, 두 헤더의 토큰 불일치, Bedrock 모델 권한이 남았고, 그 전에는 비공개 데이터를 넣지 않는다.
 
 ## 결정이 필요한 것
 
