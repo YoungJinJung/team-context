@@ -244,8 +244,8 @@ def test_actual_coa_authorizer_binds_signed_subject_to_attempt():
     issuer=f'https://login.microsoftonline.com/{tenant}/v2.0'
     key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
     jwk=json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()));jwk.update({'kid':'test','alg':'RS256','use':'sig'})
-    verifier=CoaIdentity(issuer,'resource','us-east-1','context.connect','entra',True)
-    now=int(time());payload={'iss':issuer,'sub':'verified-subject','aud':'resource','tid':tenant,'oid':user,'ver':'2.0','scp':'context.connect','iat':now-1,'exp':now+300}
+    verifier=CoaIdentity(issuer,'resource','us-east-1','context.connect','entra',True,authorized_parties=['11111111-2222-3333-4444-555555555555'])
+    now=int(time());payload={'iss':issuer,'sub':'verified-subject','aud':'resource','tid':tenant,'oid':user,'ver':'2.0','azp':'11111111-2222-3333-4444-555555555555','scp':'context.connect','iat':now-1,'exp':now+300}
     token='Bearer '+jwt.encode(payload,key,algorithm='RS256',headers={'kid':'test'})
     db=Database();kms=FakeKMS();store=LinkAttempts(verifier,db,kms,'attempts','kms-key',CONFIG)
     with patch.object(verifier._authorizer,'_get_jwks',return_value={'keys':[jwk]}):

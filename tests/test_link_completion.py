@@ -227,11 +227,12 @@ def test_signed_caller_token_expiring_during_provider_request_is_not_stored():
     public.update({'kid': 'test-key', 'alg': 'RS256', 'use': 'sig'})
     now = int(time.time())
     token = jwt.encode({'iss': issuer, 'sub': 'alice', 'aud': 'api://team-context',
-                        'tid': tenant, 'oid': str(uuid4()), 'ver': '2.0',
+                        'tid': tenant, 'oid': str(uuid4()), 'ver': '2.0', 'azp': '11111111-2222-3333-4444-555555555555',
                         'scp': 'context.connect', 'exp': now + 30}, key,
                        algorithm='RS256', headers={'kid': 'test-key'})
     authorization = 'Bearer ' + token
-    verifier = CoaIdentity(issuer, 'api://team-context', 'us-east-1', 'context.connect', 'entra', True)
+    verifier = CoaIdentity(issuer, 'api://team-context', 'us-east-1', 'context.connect', 'entra', True,
+                           authorized_parties=['11111111-2222-3333-4444-555555555555'])
     attempts = Mock(); attempts.consume.return_value = attempt
     secrets = Mock()
     service = LinkCompletion(verifier, attempts, secrets, 'key', 'links/')

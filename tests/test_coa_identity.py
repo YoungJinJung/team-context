@@ -15,6 +15,8 @@ ISSUER = f'https://login.microsoftonline.com/{TENANT}/v2.0'
 AUD = 'api://team-context'
 SCOPE = 'context.connect'
 COGNITO = 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_abc123'
+WEB = '11111111-2222-3333-4444-555555555555'
+MCP = '66666666-7777-8888-9999-aaaaaaaaaaaa'
 
 
 @pytest.fixture(scope='module')
@@ -23,7 +25,7 @@ def private_key():
 
 
 def configured(issuer=ISSUER,mode='entra'):
-    return CoaIdentity(issuer,AUD,'us-east-1',SCOPE,mode,True)
+    return CoaIdentity(issuer,AUD,'us-east-1',SCOPE,mode,True,authorized_parties=(WEB,MCP) if mode=='entra' else None)
 
 
 def jwks(key):
@@ -34,7 +36,7 @@ def jwks(key):
 
 def claims(**changes):
     now=int(time.time())
-    return {'iss':ISSUER,'sub':'user-subject','aud':AUD,'tid':TENANT,'oid':USER,'ver':'2.0',
+    return {'iss':ISSUER,'sub':'user-subject','aud':AUD,'tid':TENANT,'oid':USER,'ver':'2.0','azp':WEB,
             'scp':'openid context.connect','iat':now-10,'exp':now+300,**changes}
 
 
@@ -69,7 +71,7 @@ def test_entra_claim_failures_are_denied(private_key,changes):
     assert verify(configured(),private_key,claims(**changes)) is None
 
 
-@pytest.mark.parametrize('field',['iss','aud','tid','oid','ver','sub','scp','exp'])
+@pytest.mark.parametrize('field',['iss','aud','tid','oid','ver','azp','sub','scp','exp'])
 def test_missing_claims_are_denied(private_key,field):
     payload=claims();del payload[field]
     assert verify(configured(),private_key,payload) is None
@@ -116,7 +118,7 @@ def test_malformed_header_does_not_call_authorizer(authorization):
     {'issuer':'https://login.microsoftonline.com/bad/v2.0'},{'mode':'other'}, {'audience':''}, {'region':''}, {'scope':''}, {'scope':'one two'},
 ])
 def test_invalid_config_fails_closed(changes):
-    config={'issuer':ISSUER,'audience':AUD,'region':'us-east-1','scope':SCOPE,'mode':'entra','auth_enabled':True}
+    config={'issuer':ISSUER,'audience':AUD,'region':'us-east-1','scope':SCOPE,'mode':'entra','auth_enabled':True,'authorized_parties':[WEB]}
     config.update(changes)
     with pytest.raises(ValueError): CoaIdentity(**config)
 
@@ -143,7 +145,7 @@ def test_subject_length_and_control_character_boundaries(private_key,subject,val
 ])
 def test_bad_issuer_syntax_rejected(issuer):
     with pytest.raises(ValueError,match='^Invalid issuer$'):
-        CoaIdentity(issuer,AUD,'us-east-1',SCOPE,'entra',True)
+        CoaIdentity(issuer,AUD,'us-east-1',SCOPE,'entra',True,authorized_parties=[WEB])
 
 
 def test_cognito_uppercase_pool_is_supported():
@@ -176,7 +178,7 @@ def test_configuration_errors_are_safe_and_actionable():
     with pytest.raises(ValueError,match='^Invalid issuer$'):
         CoaIdentity('https://evil.example/private',AUD,'us-east-1',SCOPE,'cognito',True)
     with pytest.raises(ValueError,match='^Invalid issuer$'):
-        CoaIdentity('https://login.microsoftonline.com/bad/v2.0',AUD,'us-east-1',SCOPE,'entra',True)
+        CoaIdentity('https://login.microsoftonline.com/bad/v2.0',AUD,'us-east-1',SCOPE,'entra',True,authorized_parties=[WEB])
 
 
 def test_cognito_access_token_rejects_unexpected_client_even_with_matching_audience(private_key):
@@ -229,7 +231,7 @@ def test_resource_bound_mode_rejects_invalid_client_configuration(client_id):
 
 def test_client_configuration_is_not_silently_ignored_for_entra():
     with pytest.raises(ValueError, match='^Invalid authentication configuration$'):
-        CoaIdentity(ISSUER, AUD, 'us-east-1', SCOPE, 'entra', True, client_id='client123')
+        CoaIdentity(ISSUER, AUD, 'us-east-1', SCOPE, 'entra', True, client_id='client123', authorized_parties=[WEB])
 
 
 @pytest.mark.parametrize('client_id', ['a', 'a' * 128, 'client_123+'])
@@ -239,3 +241,33 @@ def test_resource_bound_mode_accepts_cognito_client_id_boundaries(private_key, c
     payload = {'iss': COGNITO, 'sub': 'cognito-user', 'aud': resource, 'client_id': client_id,
                'token_use': 'access', 'username': 'user', 'scope': SCOPE, 'exp': int(time.time()) + 300}
     assert verify(verifier, private_key, payload) == Principal(COGNITO, 'cognito-user')
+
+
+@pytest.mark.parametrize('azp', [WEB, MCP])
+def test_entra_accepts_each_authorized_party(private_key, azp):
+    assert verify(configured(), private_key, claims(azp=azp)) == Principal(ISSUER, 'user-subject')
+
+
+@pytest.mark.parametrize('azp', [str(uuid4()), MCP.upper(), AUD, '', None, [WEB], {'id': WEB}, 1])
+def test_entra_rejects_token_from_unlisted_client(private_key, azp):
+    assert verify(configured(), private_key, claims(azp=azp)) is None
+
+
+def test_entra_ignores_v1_appid_when_azp_is_not_listed(private_key):
+    assert verify(configured(), private_key, claims(azp=str(uuid4()), appid=WEB)) is None
+
+
+@pytest.mark.parametrize('parties', [None, [], (), '', WEB, [WEB, ''], [MCP.upper()], ['not-a-uuid'], [1], [[WEB]], {WEB: 1}.values()])
+def test_entra_requires_valid_authorized_parties(parties):
+    with pytest.raises(ValueError, match='^Invalid authentication configuration$'):
+        CoaIdentity(ISSUER, AUD, 'us-east-1', SCOPE, 'entra', True, authorized_parties=parties)
+
+
+def test_entra_authorized_parties_accept_one_use_iterables(private_key):
+    verifier = CoaIdentity(ISSUER, AUD, 'us-east-1', SCOPE, 'entra', True, authorized_parties=iter([WEB]))
+    assert verify(verifier, private_key, claims()) == Principal(ISSUER, 'user-subject')
+
+
+def test_authorized_parties_are_not_silently_ignored_for_cognito():
+    with pytest.raises(ValueError, match='^Invalid authentication configuration$'):
+        CoaIdentity(COGNITO, AUD, 'us-east-1', SCOPE, 'cognito', True, authorized_parties=[WEB])
