@@ -30,10 +30,15 @@ COA가 ID 토큰을 고집한 데에도 이유가 있다. Context Manager와 con
 | `GATEWAY_IAM_ROLE` target과 IAM 인가 런타임 | 시험용 런타임 `DEFAULT` 엔드포인트 | 정상 토큰으로 200 |
 | Gateway 역할만 허용하는 런타임 리소스 정책 | 시험용 런타임 `DEFAULT` 엔드포인트 | 관리자 계정의 직접 `InvokeAgentRuntime`도 명시적 거부 |
 | 런타임에 전달되는 헤더 | 시험용 런타임, 헤더 이름 `X-Amzn-Bedrock-AgentCore-Runtime-Custom-UserToken` | 사용자 정의 헤더의 JWT는 원본 그대로 도착. WAT 헤더는 오지 않고, IAM 런타임은 `Authorization`을 허용 목록에 넣을 수 없음 |
+| 13개 패치 배포 후 런타임 점검 스크립트 | 샌드박스 배포 | 엔드포인트는 `DEFAULT` 하나, JWT 인가 없음, 허용 헤더는 `...-Custom-Team-Context-Token` 하나, 리소스 정책과 역할 신뢰 조건 모두 통과 |
+| 관리자 계정의 직접 `InvokeAgentRuntime` | 샌드박스 배포 | 한정자 없음, `DEFAULT`, 버전 번호 모두 리소스 정책의 명시적 거부 |
+| 웹 Playground 질의 | 샌드박스 배포 | CORS preflight와 Gateway를 통과해 Context Manager가 사용자를 식별하고 단계를 스트리밍. 답변 생성은 계정에 Bedrock 모델 권한이 없어 실패 |
+| 사용자 정의 헤더 없음, 형식 오류, 서명 변조 | 샌드박스 배포 | Context Manager가 403. 토큰 없는 요청은 Gateway가 401 |
+| 남의 세션 ID로 질의 | 샌드박스 배포 | 서버가 새 세션 ID를 발급 |
 
 처음 설계는 Gateway가 사용자 토큰을 그대로 넘기고 런타임이 Gateway에서 온 요청만 받는 조합(`JWT_PASSTHROUGH`와 `allowedWorkloadConfiguration`)을 전제로 했다. 실제 AWS에서는 이 조합이 transaction token이 없다는 이유로 거절되었고, 문서에는 지원 여부가 나오지 않는다. **그래서 우회 차단은 IAM 리소스 정책으로, 사용자 신원 전달은 사용자 정의 헤더로 나눠 맡긴다.** 이 조합이 동작한다는 것은 시험용 런타임으로 확인했다.
 
-다만 시험은 `DEFAULT` 엔드포인트 하나에 직접 만든 요청으로만 했다. 다른 엔드포인트나 버전을 지정한 호출도 같은 정책으로 막히는지, 실제 웹과 MCP 서버의 Gateway 호출이 사용자 정의 헤더를 싣는지, 이 헤더 때문에 브라우저가 보내는 CORS preflight를 Gateway가 받아 주는지는 아직 모른다. 헤더 이름도 시험 때는 `Custom-UserToken`이어서 제안한 이름과 다르다. 이 항목은 구현 뒤 6단계에서 확인하고, 그 전에는 이 표를 비공개 데이터를 넣어도 된다는 근거로 쓰지 않는다.
+13개 패치를 배포한 뒤에는 웹의 실제 Gateway 호출이 사용자 정의 헤더를 실어 CORS preflight와 Gateway를 지나 Context Manager까지 닿는 것을 확인했다. 아직 확인하지 못한 것은 MCP 서버를 거치는 경로, refresh token 갱신과 폐기, 두 헤더에 서로 다른 사용자의 토큰을 넣은 경우다. 또 이 계정은 Bedrock에서 Claude 모델을 쓸 수 없어 답변 생성까지 이어지지 않았다. 이 항목이 끝나기 전에는 이 표를 비공개 데이터를 넣어도 된다는 근거로 쓰지 않는다.
 
 ## 설계 결정
 
@@ -125,12 +130,12 @@ AgentCore의 allowedClients는 `client_id` 클레임만 비교하는데, Entra v
 | client credentials(M2M) 토큰 | `CoaIdentity`(`username` 없음) | 단위 테스트 |
 | 만료되었거나 `nbf`가 미래인 토큰 | 모든 지점 | 단위 테스트 |
 | Entra 허용 목록 밖의 `azp` | `CoaIdentity` | 단위 테스트 |
-| Gateway를 거치지 않은 런타임 직접 호출 | 런타임 리소스 정책 | 시험용 런타임 `DEFAULT` 엔드포인트에서만 확인 |
-| `DEFAULT` 외 엔드포인트나 버전을 지정한 호출 | 리소스 정책, 엔드포인트 점검 | 구현 후 확인 |
-| 이 계정의 다른 Gateway가 Gateway 역할을 맡는 경우 | 역할 신뢰 정책, `iam:PassRole` 제한 | 구현 후 확인 |
-| 사용자 정의 헤더가 없거나 검증에 실패한 요청 | Context Manager(D4) | 구현 후 확인 |
-| 그룹이나 email을 위조한 서명 없는 토큰 | Context Manager 서명 검증(D4) | 구현 후 확인 |
-| 다른 사용자의 세션 ID 사용 | 세션 주인 비교, 서버 발급 ID(D4) | 구현 후 확인 |
+| Gateway를 거치지 않은 런타임 직접 호출 | 런타임 리소스 정책 | 샌드박스 확인(한정자 없음, `DEFAULT`, 버전) |
+| `DEFAULT` 외 엔드포인트나 버전을 지정한 호출 | 리소스 정책, 엔드포인트 점검 | 샌드박스 확인(버전 호출 거부, 점검 스크립트) |
+| 이 계정의 다른 Gateway가 Gateway 역할을 맡는 경우 | 역할 신뢰 정책, `iam:PassRole` 제한 | 점검 스크립트로 신뢰 조건 확인, `iam:PassRole`은 운영자 설정 |
+| 사용자 정의 헤더가 없거나 검증에 실패한 요청 | Context Manager(D4) | 샌드박스 확인 |
+| 그룹이나 email을 위조한 서명 없는 토큰 | Context Manager 서명 검증(D4) | 샌드박스 확인(서명 변조) |
+| 다른 사용자의 세션 ID 사용 | 세션 주인 비교, 서버 발급 ID(D4) | 샌드박스 확인 |
 | 권한을 잃은 뒤 저장된 기록 재사용 | 기록의 출처 재확인(D7) | #73 전까지 비공개 모드에서 기록 재사용 끔 |
 | 두 헤더에 서로 다른 사용자의 토큰 | 거절하지 않음. 헤더 토큰으로 판단하고 감사 기록에 남김 | 받아들인 한계(D4) |
 
@@ -143,7 +148,7 @@ AgentCore의 allowedClients는 `client_id` 클레임만 비교하는데, Entra v
 3. 완료: Cognito 리소스 서버와 범위, V2 트리거, 15분 수명(#124), Managed Login 전환(#129), Gateway 스택과 두 단계 배포(#125).
 4. 완료: #104 샌드박스 배포와 시험용 런타임 확인. 위 "샌드박스에서 확인한 것"이 결과이고, Codex 교차 검토 지적도 이번 개정에 반영했다.
 5. 완료: IAM 런타임과 리소스 정책, Gateway IAM target과 이름 접두사 신뢰, 웹·MCP 서버의 사용자 정의 헤더, Context Manager의 토큰 검증(#131). 세션 소유 확인, 기록 재사용 중단, mcp-proxy 토큰 전달(#133). 런타임 점검 스크립트와 `CoaIdentity` 클라이언트 목록(#132). `iam:PassRole` 제한은 운영자가 설정한다.
-6. 그 뒤 샌드박스에 다시 배포해 거절 표 전체, `DEFAULT` 외 엔드포인트, 웹의 모든 Gateway 경로와 MCP 서버의 헤더 전달, CORS preflight, 세션 헤더, 갱신·폐기를 확인한다. 그 전에는 비공개 데이터를 넣지 않는다.
+6. 진행 중: 13개 패치로 샌드박스를 다시 배포해 위 표의 항목을 확인했다. MCP 서버 경로, 갱신·폐기, 두 헤더의 토큰 불일치, Bedrock 모델 권한이 남았고, 그 전에는 비공개 데이터를 넣지 않는다.
 
 ## 결정이 필요한 것
 
