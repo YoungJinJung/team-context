@@ -1,23 +1,36 @@
 """Read-only Teams and channel previews without persisting private records."""
+from html.parser import HTMLParser
 import json
+import re
 import uuid
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from auth.transport import open_url
 
 
-def _get(token, path):
-    url = 'https://graph.microsoft.com/v1.0/' + path
-    expected_path = urlsplit(url).path
+GRAPH = 'https://graph.microsoft.com/v1.0/'
+
+
+def _request(token, url):
     headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/json'}
+    with open_url(urllib.request.Request(url, headers=headers)) as response:
+        return json.load(response)
+
+
+def _get(token, path, *, include_membership=False):
+    url = GRAPH + path
+    expected_path = urlsplit(url).path
     results, visited = [], set()
     for _ in range(10):
         visited.add(url)
-        with open_url(urllib.request.Request(url, headers=headers)) as response:
-            data = json.load(response)
+        data = _request(token, url)
         if not isinstance(data, dict) or not isinstance(data.get('value'), list):
             raise ValueError('Invalid Graph response')
-        results.extend({'id': item['id'], 'name': item['displayName']} for item in data['value'])
+        for item in data['value']:
+            result = {'id': item['id'], 'name': item['displayName']}
+            if include_membership:
+                result['standard'] = item.get('membershipType') == 'standard'
+            results.append(result)
         if '@odata.nextLink' not in data:
             return results
 
@@ -36,10 +49,58 @@ def teams(token):
     return _get(token, 'me/joinedTeams')
 
 
-def channels(token, team_id):
+def _team_path(team_id):
     try:
         if str(uuid.UUID(team_id)) != team_id:
             raise ValueError('Invalid team ID')
     except (ValueError, TypeError, AttributeError):
         raise ValueError('Invalid team ID') from None
-    return _get(token, 'teams/' + team_id + '/channels?$select=id,displayName')
+    return 'teams/' + team_id + '/channels'
+
+
+def channels(token, team_id):
+    path = _team_path(team_id) + '?$select=id,displayName,membershipType'
+    return _get(token, path, include_membership=True)
+
+
+class _MessageText(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def messages(token, team_id, channel_id):
+    path = _team_path(team_id)
+    if not isinstance(channel_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9:_@.-]{0,255}', channel_id):
+        raise ValueError('Invalid channel ID')
+    url = GRAPH + path + '/' + quote(channel_id, safe='')
+    channel = _request(token, url + '?$select=id,membershipType')
+    if not isinstance(channel, dict) or channel.get('id') != channel_id or channel.get('membershipType') != 'standard':
+        raise ValueError('Standard channel required')
+
+    data = _request(token, url + '/messages?$top=20')
+    if not isinstance(data, dict) or not isinstance(data.get('value'), list):
+        raise ValueError('Invalid Graph response')
+    items = []
+    for message in data['value'][:20]:
+        if not isinstance(message, dict):
+            raise ValueError('Invalid Graph message')
+        if message.get('messageType') != 'message' or message.get('deletedDateTime') is not None:
+            continue
+        body = message['body']
+        text = body['content']
+        content_type = body['contentType']
+        if not isinstance(text, str) or content_type not in ('html', 'text'):
+            raise ValueError('Invalid Graph message body')
+        if content_type == 'html':
+            parser = _MessageText()
+            parser.feed(text)
+            parser.close()
+            text = ' '.join(parser.parts)
+        text = text.strip()[:2000]
+        if text:
+            items.append({'text': text})
+    return items

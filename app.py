@@ -69,7 +69,10 @@ class Handler(BaseHTTPRequestHandler):
         if provider.id != "linear" and self.headers.get("Host") != "127.0.0.1:8765":
             return self.send(403, {"error": "Invalid host"})
         try:
-            return self.send(200, {"connected": globals()[provider.session_name].connected(self.cookie(provider.cookie))})
+            status = {"connected": globals()[provider.session_name].connected(self.cookie(provider.cookie))}
+            if provider.id == "teams" and teams.messages_enabled():
+                status["messagesEnabled"] = True
+            return self.send(200, status)
         except (OSError, BotoCoreError, ClientError, KeyError, TypeError):
             message = "Unable to read connection status" if provider.id == "linear" else f"Unable to load {provider.display_name} data"
             return self.send(502, {"error": message})
@@ -195,16 +198,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "GitLab preview unavailable"})
             except (OSError, BotoCoreError, ClientError, KeyError, TypeError):
                 return self.send(502, {"error": "Unable to load GitLab data"})
-        if parsed.path in ("/api/teams/list", "/api/teams/channels"):
+        if parsed.path in ("/api/teams/list", "/api/teams/channels", "/api/teams/messages"):
             if self.headers.get("Host") != "127.0.0.1:8765":
                 return self.send(403, {"error": "Invalid host"})
+            if parsed.path == "/api/teams/messages" and not teams.messages_enabled():
+                return self.send(404, {"error": "Teams message preview disabled"})
             session = self.cookie("team_context_teams_session")
             try:
                 if parsed.path == "/api/teams/list":
                     result = TEAMS_SESSIONS.use(session, teams_preview.teams)
                 else:
-                    team = urllib.parse.parse_qs(parsed.query).get("team", [""])[0]
-                    result = TEAMS_SESSIONS.use(session, lambda token: teams_preview.channels(token, team))
+                    params = urllib.parse.parse_qs(parsed.query)
+                    team = params.get("team", [""])[0]
+                    if parsed.path == "/api/teams/channels":
+                        result = TEAMS_SESSIONS.use(session, lambda token: teams_preview.channels(token, team))
+                    else:
+                        channel = params.get("channel", [""])[0]
+                        result = TEAMS_SESSIONS.use(session, lambda token: teams_preview.messages(token, team, channel))
                 return self.send(200, {"items": result})
             except ValueError:
                 return self.send(400, {"error": "Teams preview unavailable"})

@@ -817,3 +817,31 @@ def test_private_github_routes_reject_origin_bad_payload_and_hide_failures(clien
             with patch('app.GITHUB_SESSIONS.use',side_effect=error):
                 response,data=request(client,method,path,payload,headers)
             assert response.status==status and json.loads(data)=={'error':message} and b'secret' not in data
+
+
+def test_teams_message_preview_is_opt_in_and_uses_the_teams_session(client, monkeypatch):
+    env = 'TEAMS_ENABLE_MESSAGE_PREVIEW'
+    path = '/api/teams/messages?team=selected-team&channel=19%3Aabc%40thread.tacv2'
+    host = {'Host': '127.0.0.1:8765', 'Cookie': 'team_context_teams_session=teams-session'}
+    monkeypatch.delenv(env, raising=False)
+    with patch('app.TEAMS_SESSIONS') as sessions:
+        response, data = request(client, 'GET', path, headers=host)
+        assert response.status == 404 and json.loads(data) == {'error': 'Teams message preview disabled'}
+        sessions.use.assert_not_called()
+
+        monkeypatch.setenv(env, '1')
+        response, _ = request(client, 'GET', path, headers={'Host': 'example.invalid'})
+        assert response.status == 403
+        sessions.use.assert_not_called()
+
+        sessions.connected.return_value = True
+        response, data = request(client, 'GET', '/api/teams/status', headers=host)
+        assert response.status == 200 and json.loads(data) == {'connected': True, 'messagesEnabled': True}
+
+        sessions.use.side_effect = lambda session, operation: operation('teams-token')
+        with patch('app.teams_preview.messages', return_value=[{'text': 'hello'}]) as messages:
+            response, data = request(client, 'GET', path, headers=host)
+        assert response.status == 200 and json.loads(data) == {'items': [{'text': 'hello'}]}
+        assert response.getheader('Cache-Control') == 'no-store'
+        assert sessions.use.call_args.args[0] == 'teams-session'
+        messages.assert_called_once_with('teams-token', 'selected-team', '19:abc@thread.tacv2')
