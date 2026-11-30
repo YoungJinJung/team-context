@@ -94,7 +94,7 @@ AgentCore의 allowedClients는 `client_id` 클레임만 비교하는데, Entra v
 ## 구현 순서
 
 1. 이 저장소: Entra `azp` 허용 목록(D5)과 그 단위 테스트는 구현했다. `CoaIdentity`의 Entra 모드는 `authorized_parties` 없이는 생성되지 않는다. 남은 일은 위 표에서 단위 테스트로 확인할 수 있는 나머지 행이다.
-2. COA 패치: 웹과 mcp-proxy의 액세스 토큰 전환, MCP 서버의 대상·클라이언트 검증 분리, 런타임 authorizer D1 규칙, data-layer 전달 차단. CDK synth 테스트로 확인.
+2. COA 패치(`patches/coa-v0.3.11-delegated-access-token.patch`): 웹과 mcp-proxy의 액세스 토큰 전환, MCP 서버의 대상·클라이언트·범위 검증, 두 런타임 authorizer의 D1 규칙을 구현했다. data-layer는 별도 차단 코드 없이 런타임 authorizer가 ID 토큰을 거절해 실패한다. 이 패치는 Cognito 설정(3단계) 없이 배포하면 로그인이 실패한다.
 3. CDK: Gateway(인바운드 규칙, passthrough)와 Cognito 리소스 서버·범위·트리거.
 4. [#104](https://github.com/YoungJinJung/team-context/issues/104) 샌드박스에서 거절 표와 갱신·폐기를 실제로 검증. 이 단계 전에는 비공개 데이터를 넣지 않는다.
 

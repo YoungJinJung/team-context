@@ -1,0 +1,1141 @@
+diff --git a/infra/lib/stacks/foundation/web-stack.ts b/infra/lib/stacks/foundation/web-stack.ts
+index 4cc9207..1468873 100644
+--- a/infra/lib/stacks/foundation/web-stack.ts
++++ b/infra/lib/stacks/foundation/web-stack.ts
+@@ -15,6 +15,7 @@ import { resolveContext } from "../../context";
+ import { fromRoot } from "../../paths";
+ import { graphSourcesEnabled } from "../../utils/graph-sources";
+ import { CustomDomainConfig } from "../../types";
++import { delegatedAccessToken } from "../services/team-context-access-token";
+ 
+ /**
+  * Read the monorepo version from the repo-root VERSION file (the single source
+@@ -49,6 +50,8 @@ export function buildRuntimeConfig(args: {
+   serveGatewayArn?: string;
+   serveGatewayTarget?: string;
+   serveGatewayAccount?: string;
++  accessTokenResource?: string;
++  accessTokenScope?: string;
+   mcpRuntimeArn?: string;
+   version?: string;
+   graphSourcesEnabled?: boolean;
+@@ -62,6 +65,8 @@ export function buildRuntimeConfig(args: {
+     serveGatewayArn,
+     serveGatewayTarget,
+     serveGatewayAccount,
++    accessTokenResource,
++    accessTokenScope,
+     mcpRuntimeArn,
+     version,
+     graphSourcesEnabled,
+@@ -75,6 +80,8 @@ export function buildRuntimeConfig(args: {
+     ...(serveGatewayArn && { serveGatewayArn }),
+     ...(serveGatewayTarget && { serveGatewayTarget }),
+     ...(serveGatewayAccount && { serveGatewayAccount }),
++    ...(accessTokenResource && { accessTokenResource }),
++    ...(accessTokenScope && { accessTokenScope }),
+     ...(mcpRuntimeArn && { mcpRuntimeArn }),
+     ...(version && { version }),
+     // Written only when on, so an off deployment's runtime-config is unchanged.
+@@ -227,6 +234,7 @@ export class WebStack extends SCLStack {
+       }
+     }
+ 
++    const accessToken = props.serveRuntimeArn ? delegatedAccessToken(this.node) : undefined;
+     const runtimeConfig = buildRuntimeConfig({
+       region: this.region,
+       stage: this.envName,
+@@ -237,6 +245,8 @@ export class WebStack extends SCLStack {
+         serveGatewayArn: gatewayArn,
+         serveGatewayTarget: gatewayTarget,
+         serveGatewayAccount: this.account,
++        accessTokenResource: accessToken?.resourceUrl,
++        accessTokenScope: accessToken?.scope,
+       }),
+       mcpRuntimeArn,
+       version: readRepoVersion(),
+diff --git a/infra/lib/stacks/services/mcp-stack.ts b/infra/lib/stacks/services/mcp-stack.ts
+index aeaa663..894d15f 100644
+--- a/infra/lib/stacks/services/mcp-stack.ts
++++ b/infra/lib/stacks/services/mcp-stack.ts
+@@ -14,6 +14,7 @@ import {
+   resolvePreferIpv4BuildArgs,
+ } from "../../context";
+ import { agentCoreSupportedSubnets } from "../../utils/agentcore-az";
++import { delegatedAccessToken, delegatedAccessTokenAuthorizer } from "./team-context-access-token";
+ import { retainAgentCoreSecurityGroup } from "../../utils/agentcore-teardown";
+ import { brandEnv } from "../../utils/brand-env";
+ import { parseEcrImageUri } from "../../utils/ecr-utils";
+@@ -67,6 +68,7 @@ export class McpStack extends SCLStack {
+     // IdP issuer and MCP client ID via SSM (avoids a cross-stack export on the
+     // auth stack's UserPool/McpClient — see idp-authentication-stack.ts for the
+     // writer).
++    const accessToken = delegatedAccessToken(this.node);
+     const issuerUrl = ssm.StringParameter.valueForStringParameter(
+       this,
+       `${ssmPrefix}/issuer`,
+@@ -133,18 +135,9 @@ export class McpStack extends SCLStack {
+       agentRuntimeArtifact:
+         bedrockagentcore.AgentRuntimeArtifact.fromImageUri(imageUri),
+       protocolConfiguration: bedrockagentcore.ProtocolType.MCP,
+-      authorizerConfiguration:
+-        bedrockagentcore.RuntimeAuthorizerConfiguration.usingJWT(
+-          `${issuerUrl}/.well-known/openid-configuration`,
+-          // allowedClients omitted: AgentCore uses AND semantics, and ID tokens
+-          // don't carry client_id. We use allowedAudience (aud claim) instead.
+-          // Only the MCP client: this must match JWT_CLIENT_ID below, because
+-          // the server's own JWT check rejects any other audience. Admitting
+-          // more here would let initialize succeed and every tool call fail.
+-          // (The serve runtime, which MCP forwards to, accepts both clients.)
+-          undefined,
+-          [mcpClientId],
+-        ),
++      // Team Context: only the MCP client's delegated access token, matching
++      // JWT_AUDIENCE, JWT_CLIENT_ID and JWT_SCOPE in the server's own check.
++      authorizerConfiguration: delegatedAccessTokenAuthorizer(this.node, issuerUrl, [mcpClientId]),
+       networkConfiguration:
+         bedrockagentcore.RuntimeNetworkConfiguration.usingVpc(this, {
+           vpc: props.vpc,
+@@ -182,7 +175,9 @@ export class McpStack extends SCLStack {
+         // Independent JWT verification (defense in depth behind the AgentCore
+         // authorizer); callers are the MCP/CLI client, so use mcpClientId.
+         JWT_ISSUER_URL: issuerUrl,
++        JWT_AUDIENCE: accessToken.resourceUrl,
+         JWT_CLIENT_ID: mcpClientId,
++        JWT_SCOPE: accessToken.scope,
+       },
+       description:
+         "MCP Server - protocol adapter with PKCE auth, forwards execution to Context Manager",
+@@ -244,6 +239,19 @@ export class McpStack extends SCLStack {
+       description: "AgentCore Runtime ARN for the MCP Server",
+     });
+ 
++    // Team Context: what mcp-proxy requests for its delegated access token.
++    new ssm.StringParameter(this, "McpAccessTokenResourceParam", {
++      parameterName: `${ssmPrefix}/mcp/resource-url`,
++      stringValue: accessToken.resourceUrl,
++      description: "Resource bound into the MCP client's access token",
++    });
++
++    new ssm.StringParameter(this, "McpAccessTokenScopeParam", {
++      parameterName: `${ssmPrefix}/mcp/scope`,
++      stringValue: accessToken.scope,
++      description: "Scope the MCP client requests for its access token",
++    });
++
+     new ssm.StringParameter(this, "McpRuntimeRoleArnParam", {
+       parameterName: `${ssmPrefix}/mcp/runtime-role-arn`,
+       stringValue: runtime.role!.roleArn,
+diff --git a/infra/lib/stacks/services/serve-stack.ts b/infra/lib/stacks/services/serve-stack.ts
+index cec1ba6..adfc61c 100644
+--- a/infra/lib/stacks/services/serve-stack.ts
++++ b/infra/lib/stacks/services/serve-stack.ts
+@@ -3,6 +3,7 @@
+ 
+ import * as cdk from "aws-cdk-lib";
+ import * as bedrockagentcore from "aws-cdk-lib/aws-bedrockagentcore";
++import { delegatedAccessTokenAuthorizer } from "./team-context-access-token";
+ import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
+ import * as ec2 from "aws-cdk-lib/aws-ec2";
+ import * as iam from "aws-cdk-lib/aws-iam";
+@@ -490,19 +491,13 @@ export class ServeStack extends SCLStack {
+         runtimeName,
+         agentRuntimeArtifact:
+           bedrockagentcore.AgentRuntimeArtifact.fromImageUri(imageUri),
+-        authorizerConfiguration:
+-          bedrockagentcore.RuntimeAuthorizerConfiguration.usingJWT(
+-            `${issuerUrl}/.well-known/openid-configuration`,
+-            // allowedClients is intentionally omitted. AgentCore verifies ALL
+-            // configured fields (AND semantics), and `client_id` is an
+-            // access-token-only claim — setting it would reject ID tokens.
+-            // We validate the standard OIDC `aud` claim instead, which is
+-            // IdP-agnostic and present on ID tokens from any compliant IdP.
+-            // The web-app sends the ID token (carries email + groups) on the REST (via data-layer) path.
+-            undefined,
+-            // allowedAudience: accept ID tokens from web app AND MCP proxy
+-            [clientId, mcpClientId], // allowedAudience — ID token `aud` == app client id
+-          ),
++        // Team Context: only delegated access tokens from the web app or MCP
++        // client reach the Context Manager; ID tokens are rejected.
++        authorizerConfiguration: delegatedAccessTokenAuthorizer(
++          this.node,
++          issuerUrl,
++          [clientId, mcpClientId],
++        ),
+         // Defense-in-depth: even though NetworkStack pins the VPC's
+         // AZs to AgentCore-supported ones, filter again here so an
+         // imported VPC (or a future regression) can't sneak an
+diff --git a/infra/lib/stacks/services/team-context-access-token.ts b/infra/lib/stacks/services/team-context-access-token.ts
+new file mode 100644
+index 0000000..f9b86d3
+--- /dev/null
++++ b/infra/lib/stacks/services/team-context-access-token.ts
+@@ -0,0 +1,45 @@
++// Team Context: private retrieval accepts only delegated Cognito access tokens.
++import * as bedrockagentcore from "aws-cdk-lib/aws-bedrockagentcore";
++import { Node } from "constructs";
++
++const RESOURCE_URL = /^https:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(\/[A-Za-z0-9._~-]+)*\/?$/;
++const SCOPE = /^[A-Za-z0-9._~:/-]{1,256}$/;
++
++export interface DelegatedAccessToken {
++  /** RFC 8707 resource bound into the access token's `aud`. */
++  readonly resourceUrl: string;
++  /** Custom scope the token must carry. */
++  readonly scope: string;
++}
++
++export function delegatedAccessToken(node: Node): DelegatedAccessToken {
++  const resourceUrl = node.tryGetContext("team_context_resource_url");
++  const scope = node.tryGetContext("team_context_scope");
++  if (typeof resourceUrl !== "string" || resourceUrl.length > 512 || !RESOURCE_URL.test(resourceUrl)) {
++    throw new Error("team_context_resource_url must be an https URL without credentials, port, query or fragment");
++  }
++  if (typeof scope !== "string" || !SCOPE.test(scope)) {
++    throw new Error("team_context_scope must be a single OAuth scope");
++  }
++  return { resourceUrl, scope };
++}
++
++/**
++ * Require a resource-bound access token from one of `clients` with the Team
++ * Context scope. ID tokens have no scope and `token_use=id`, so they fail. The
++ * `token_use` rule is Cognito-specific: tokens from other IdPs are rejected.
++ */
++export function delegatedAccessTokenAuthorizer(
++  node: Node,
++  issuerUrl: string,
++  clients: string[],
++): bedrockagentcore.RuntimeAuthorizerConfiguration {
++  const { resourceUrl, scope } = delegatedAccessToken(node);
++  return bedrockagentcore.RuntimeAuthorizerConfiguration.usingJWT(
++    `${issuerUrl}/.well-known/openid-configuration`,
++    clients,
++    [resourceUrl],
++    [scope],
++    [bedrockagentcore.RuntimeCustomClaim.withStringValue("token_use", "access")],
++  );
++}
+diff --git a/infra/test/foundation/web-stack.test.ts b/infra/test/foundation/web-stack.test.ts
+index 765c36e..7e09ab2 100644
+--- a/infra/test/foundation/web-stack.test.ts
++++ b/infra/test/foundation/web-stack.test.ts
+@@ -535,7 +535,11 @@ describe("WebStack (CSP hosted-UI origin)", () => {
+ describe("WebStack - gateway routing", () => {
+   const gateway = "arn:aws:bedrock-agentcore:us-east-1:123456789012:gateway/tc-0123456789";
+   const runtime = "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/cm-0123456789";
+-  const context = { resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "dev", team_context_gateway_arn: gateway, team_context_gateway_target: "ContextManager" };
++  const resource = "https://tc-0123456789.gateway.bedrock-agentcore.us-east-1.amazonaws.com";
++  const context = {
++    resource_prefix: DEFAULT_RESOURCE_PREFIX, env: "dev", team_context_gateway_arn: gateway, team_context_gateway_target: "ContextManager",
++    team_context_resource_url: resource, team_context_scope: "team-context/source.read",
++  };
+ 
+   function synth(overrides: Record<string, unknown> = {}, customPolicy?: string): Template {
+     const app = new cdk.App({ context: { ...context, ...overrides } });
+@@ -568,6 +572,40 @@ describe("WebStack - gateway routing", () => {
+     expect(() => synth(overrides)).toThrow("Invalid Context Manager gateway configuration");
+   });
+ 
++  test("ships the delegated access token resource and scope in runtime config", () => {
++    const outdir = fs.mkdtempSync(path.join(os.tmpdir(), "synth-"));
++    const app = new cdk.App({ outdir, context });
++    new WebStack(app, "TokenWeb", {
++      ...BASE_PROPS, env: { account: "123456789012", region: "us-east-1" }, serveRuntimeArn: runtime,
++    });
++    app.synth();
++    const configs: string[] = [];
++    const walk = (d: string) => {
++      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
++        const p = path.join(d, e.name);
++        if (e.isDirectory()) walk(p);
++        else if (e.name === "runtime-config.json") configs.push(fs.readFileSync(p, "utf-8"));
++      }
++    };
++    walk(outdir);
++    expect(configs.length).toBeGreaterThan(0);
++    for (const config of configs) {
++      expect(config).toContain(`"accessTokenResource":"${resource}"`);
++      expect(config).toContain(`"accessTokenScope":"team-context/source.read"`);
++    }
++    expect(buildRuntimeConfig({ region: "us-east-1", stage: "dev", authority: "https://example.test", clientId: "id" }))
++      .not.toHaveProperty("accessTokenResource");
++  });
++
++  test.each([
++    { team_context_resource_url: undefined },
++    { team_context_resource_url: "https://gateway.example.test/?x=1" },
++    { team_context_scope: undefined },
++    { team_context_scope: "two scopes" },
++  ])("rejects invalid access token settings for a configured gateway %o", (overrides) => {
++    expect(() => synth(overrides)).toThrow(/team_context_(resource_url|scope)/);
++  });
++
+   test("rejects custom CSP for a gateway-enabled runtime", () => {
+     expect(() => synth({}, "connect-src https:")).toThrow("Invalid Context Manager gateway configuration");
+   });
+diff --git a/infra/test/services/mcp-stack.test.ts b/infra/test/services/mcp-stack.test.ts
+index 96d0298..cae4d28 100644
+--- a/infra/test/services/mcp-stack.test.ts
++++ b/infra/test/services/mcp-stack.test.ts
+@@ -19,6 +19,8 @@ const TEST_CONTEXT = {
+   env: DEFAULT_ENV,
+   team_context_gateway_arn: "arn:aws:bedrock-agentcore:us-east-1:123456789012:gateway/tc-0123456789",
+   team_context_gateway_target: "ContextManager",
++  team_context_resource_url: "https://tc-0123456789.gateway.bedrock-agentcore.us-east-1.amazonaws.com",
++  team_context_scope: "team-context/source.read",
+   context_manager_image_uri:
+     "123456789012.dkr.ecr.us-east-1.amazonaws.com/coa-dev:latest",
+   "aws:cdk:bundling-stacks": [],
+@@ -143,28 +145,44 @@ describe("McpStack", () => {
+     );
+   });
+ 
+-  it("authorizer accepts exactly the audience the server's JWT check accepts", () => {
+-    // Both layers must accept the same ID-token audience, otherwise a
+-    // web-client token passes initialize and fails later tool calls.
++  it("authorizer accepts exactly the access tokens the server's JWT check accepts", () => {
++    // Both layers must accept the same delegated access token, otherwise a
++    // token passes initialize and fails later tool calls.
+     const runtimes = Object.values(
+       template.findResources("AWS::BedrockAgentCore::Runtime"),
+     );
+     expect(runtimes).toHaveLength(1);
+     const properties = field(runtimes[0], "Properties");
+-    const audience = field(
+-      field(
+-        field(properties, "AuthorizerConfiguration"),
+-        "CustomJWTAuthorizer",
+-      ),
+-      "AllowedAudience",
+-    );
+-    const jwtClientId = field(
+-      field(properties, "EnvironmentVariables"),
+-      "JWT_CLIENT_ID",
++    const authorizer = field(
++      field(properties, "AuthorizerConfiguration"),
++      "CustomJWTAuthorizer",
+     );
+-    expect(audience).toEqual([jwtClientId]);
++    const env = field(properties, "EnvironmentVariables");
++    const jwtClientId = field(env, "JWT_CLIENT_ID");
++    expect(field(authorizer, "AllowedAudience")).toEqual([TEST_CONTEXT.team_context_resource_url]);
++    expect(field(env, "JWT_AUDIENCE")).toBe(TEST_CONTEXT.team_context_resource_url);
++    expect(field(authorizer, "AllowedClients")).toEqual([jwtClientId]);
++    expect(field(authorizer, "AllowedScopes")).toEqual([TEST_CONTEXT.team_context_scope]);
++    expect(field(env, "JWT_SCOPE")).toBe(TEST_CONTEXT.team_context_scope);
++    expect(field(authorizer, "CustomClaims")).toEqual([
++      {
++        InboundTokenClaimName: "token_use",
++        InboundTokenClaimValueType: "STRING",
++        AuthorizingClaimMatchValue: { ClaimMatchOperator: "EQUALS", ClaimMatchValue: { MatchValueString: "access" } },
++      },
++    ]);
++
++    // mcp-proxy reads the same resource and scope from SSM.
++    template.hasResourceProperties("AWS::SSM::Parameter", {
++      Name: `/${DEFAULT_RESOURCE_PREFIX}/mcp/resource-url`,
++      Value: TEST_CONTEXT.team_context_resource_url,
++    });
++    template.hasResourceProperties("AWS::SSM::Parameter", {
++      Name: `/${DEFAULT_RESOURCE_PREFIX}/mcp/scope`,
++      Value: TEST_CONTEXT.team_context_scope,
++    });
+ 
+-    // ...and that audience is the MCP client's id, not the web client's.
++    // ...and the only client is the MCP client, not the web client.
+     const ref = field(jwtClientId, "Ref");
+     expect(typeof ref).toBe("string");
+     const parameter = field(
+@@ -429,3 +447,30 @@ describe("McpStack - gateway routing", () => {
+     expect(() => synth(gatewayArn, target)).toThrow("Invalid Context Manager gateway configuration");
+   });
+ });
++
++
++describe("McpStack - delegated access token context", () => {
++  it.each([
++    [{ team_context_resource_url: undefined }, "team_context_resource_url"],
++    [{ team_context_resource_url: "http://gateway.example.test" }, "team_context_resource_url"],
++    [{ team_context_resource_url: "https://user@gateway.example.test" }, "team_context_resource_url"],
++    [{ team_context_resource_url: "https://gateway.example.test:8443" }, "team_context_resource_url"],
++    [{ team_context_resource_url: "https://gateway.example.test/?q=1" }, "team_context_resource_url"],
++    [{ team_context_resource_url: "https://gateway.example.test/#x" }, "team_context_resource_url"],
++    [{ team_context_resource_url: "https://localhost" }, "team_context_resource_url"],
++    [{ team_context_resource_url: `https://gateway.example.test/${"a".repeat(500)}` }, "team_context_resource_url"],
++    [{ team_context_scope: undefined }, "team_context_scope"],
++    [{ team_context_scope: "" }, "team_context_scope"],
++    [{ team_context_scope: "openid team-context/source.read" }, "team_context_scope"],
++    [{ team_context_scope: "a".repeat(257) }, "team_context_scope"],
++  ])("rejects invalid context %o", (changes, name) => {
++    const app = new cdk.App({ context: { ...TEST_CONTEXT, ...changes } });
++    const deps = new cdk.Stack(app, "TokenDeps", { env: { account: "123456789012", region: "us-east-1" } });
++    const vpc = new ec2.Vpc(deps, "Vpc", { maxAzs: 2 });
++    const table = (id: string) => new dynamodb.Table(deps, id, { partitionKey: { name: "PK", type: dynamodb.AttributeType.STRING } });
++    expect(() => new McpStack(app, "TokenMcp", {
++      env: { account: "123456789012", region: "us-east-1" }, vpc,
++      rolesTable: table("Roles"), resourceRoleMappingsTable: table("RRM"),
++    })).toThrow(name);
++  });
++});
+diff --git a/infra/test/services/serve-stack.test.ts b/infra/test/services/serve-stack.test.ts
+index bc0389f..cd7d91c 100644
+--- a/infra/test/services/serve-stack.test.ts
++++ b/infra/test/services/serve-stack.test.ts
+@@ -29,6 +29,8 @@ const BASE_CONTEXT = {
+   env: DEFAULT_ENV,
+   team_context_gateway_arn:
+     "arn:aws:bedrock-agentcore:us-east-1:123456789012:gateway/tc-0123456789",
++  team_context_resource_url: "https://tc-0123456789.gateway.bedrock-agentcore.us-east-1.amazonaws.com",
++  team_context_scope: "team-context/source.read",
+   context_manager_image_uri:
+     "123456789012.dkr.ecr.us-east-1.amazonaws.com/coa-dev:latest",
+   "aws:cdk:bundling-stacks": [],
+@@ -69,6 +71,37 @@ function createStack(contextOverrides: Record<string, unknown> = {}): Template {
+   return Template.fromStack(stack);
+ }
+ 
++describe("ServeStack - delegated access tokens", () => {
++  it("accepts only resource-bound access tokens from the web and MCP clients", () => {
++    const template = createStack();
++    const runtime = Object.values(template.findResources("AWS::BedrockAgentCore::Runtime"))[0];
++    const authorizer = runtime.Properties.AuthorizerConfiguration.CustomJWTAuthorizer;
++    expect(authorizer.AllowedAudience).toEqual([BASE_CONTEXT.team_context_resource_url]);
++    expect(authorizer.AllowedScopes).toEqual([BASE_CONTEXT.team_context_scope]);
++    expect(authorizer.CustomClaims).toEqual([
++      {
++        InboundTokenClaimName: "token_use",
++        InboundTokenClaimValueType: "STRING",
++        AuthorizingClaimMatchValue: { ClaimMatchOperator: "EQUALS", ClaimMatchValue: { MatchValueString: "access" } },
++      },
++    ]);
++    const parameters = template.toJSON().Parameters;
++    expect(authorizer.AllowedClients.map((client: { Ref: string }) => parameters[client.Ref].Default)).toEqual([
++      `/${DEFAULT_RESOURCE_PREFIX}/userpool-client-id`,
++      `/${DEFAULT_RESOURCE_PREFIX}/mcp-client-id`,
++    ]);
++  });
++
++  it.each([
++    { team_context_resource_url: undefined },
++    { team_context_resource_url: "https://gateway.example.test?x=1" },
++    { team_context_scope: undefined },
++    { team_context_scope: "two scopes" },
++  ])("rejects invalid context %o", (changes) => {
++    expect(() => createStack(changes)).toThrow(/team_context_(resource_url|scope)/);
++  });
++});
++
+ describe("ServeStack - gateway-only runtime", () => {
+   it("restricts the runtime to the configured gateway", () => {
+     createStack().hasResourceProperties("AWS::BedrockAgentCore::Runtime", {
+diff --git a/libs/ts-shared/src/types.ts b/libs/ts-shared/src/types.ts
+index 30739d4..cdce5df 100644
+--- a/libs/ts-shared/src/types.ts
++++ b/libs/ts-shared/src/types.ts
+@@ -23,6 +23,9 @@ export interface RuntimeConfig {
+   readonly serveGatewayArn?: string;
+   readonly serveGatewayTarget?: string;
+   readonly serveGatewayAccount?: string;
++  /** Team Context: resource and scope the web app requests for gateway access tokens. */
++  readonly accessTokenResource?: string;
++  readonly accessTokenScope?: string;
+   /** AgentCore Runtime ARN for the MCP Server. Frontend derives the MCP endpoint URL from this + region. */
+   readonly mcpRuntimeArn?: string;
+   /** Monorepo version (repo-root VERSION file) surfaced in the UI. E.g. "0.2.2". */
+diff --git a/packages/mcp-proxy/src/auth.ts b/packages/mcp-proxy/src/auth.ts
+index 225ac6d..2cfaa09 100644
+--- a/packages/mcp-proxy/src/auth.ts
++++ b/packages/mcp-proxy/src/auth.ts
+@@ -57,7 +57,35 @@ function parseTokenResponse(value: unknown): TokenResponse {
+   return value;
+ }
+ 
+-export async function getToken(clientId: string, issuerUrl: string): Promise<string> {
++/** Team Context: the delegated access token the MCP runtime requires. */
++export interface AccessTokenRequest {
++  /** RFC 8707 resource bound into the access token's `aud`. */
++  resource: string;
++  /** Custom scope the MCP runtime requires. */
++  scope: string;
++}
++
++/** Authorization request for a resource-bound access token with the Team Context scope. */
++export function authorizationParams(
++  clientId: string,
++  redirectUri: string,
++  state: string,
++  challenge: string,
++  access: AccessTokenRequest,
++): URLSearchParams {
++  return new URLSearchParams({
++    response_type: "code",
++    client_id: clientId,
++    redirect_uri: redirectUri,
++    scope: `openid email profile ${access.scope}`,
++    resource: access.resource,
++    state,
++    code_challenge: challenge,
++    code_challenge_method: "S256",
++  });
++}
++
++export async function getToken(clientId: string, issuerUrl: string, access: AccessTokenRequest): Promise<string> {
+   const cached = loadCache();
+ 
+   if (cached?.refresh_token) {
+@@ -65,7 +93,7 @@ export async function getToken(clientId: string, issuerUrl: string): Promise<str
+     if (token) return token;
+   }
+ 
+-  return pkceFlow(clientId, issuerUrl);
++  return pkceFlow(clientId, issuerUrl, access);
+ }
+ 
+ function isOidcConfig(value: unknown): value is OidcConfig {
+@@ -110,7 +138,8 @@ export async function refreshToken(
+         id_token: data.id_token || "",
+         refresh_token: data.refresh_token || refreshTokenValue,
+       });
+-      return data.id_token || data.access_token;
++      // Team Context: always the access token; ID tokens are rejected.
++      return data.access_token;
+     }
+   } catch (err) {
+     // Refresh failed — fall through to the interactive PKCE flow. Surface the
+@@ -163,7 +192,7 @@ function openInBrowser(url: string): void {
+   const [command, args] = browserOpenCommand(process.platform, url);
+   spawn(command, args, { detached: true, stdio: "ignore" }).unref();
+ }
+-async function pkceFlow(clientId: string, issuerUrl: string): Promise<string> {
++async function pkceFlow(clientId: string, issuerUrl: string, access: AccessTokenRequest): Promise<string> {
+   const verifier = randomBytes(64).toString("base64url").slice(0, 128);
+   const challenge = createHash("sha256").update(verifier).digest("base64url");
+   const state = randomBytes(32).toString("base64url");
+@@ -207,15 +236,7 @@ async function pkceFlow(clientId: string, issuerUrl: string): Promise<string> {
+     });
+ 
+     server.listen(CALLBACK_PORT, "localhost", () => {
+-      const params = new URLSearchParams({
+-        response_type: "code",
+-        client_id: clientId,
+-        redirect_uri: redirectUri,
+-        scope: "openid email profile",
+-        state,
+-        code_challenge: challenge,
+-        code_challenge_method: "S256",
+-      });
++      const params = authorizationParams(clientId, redirectUri, state, challenge, access);
+       const loginUrl = `${authorization_endpoint}?${params}`;
+ 
+       process.stderr.write("Opening browser for login...\n");
+@@ -262,7 +283,7 @@ async function pkceFlow(clientId: string, issuerUrl: string): Promise<string> {
+     refresh_token: data.refresh_token || "",
+   });
+ 
+-  return data.id_token || data.access_token;
++  return data.access_token;
+ }
+ /* v8 ignore stop */
+ 
+diff --git a/packages/mcp-proxy/src/config.ts b/packages/mcp-proxy/src/config.ts
+index ee158c7..3e39e45 100644
+--- a/packages/mcp-proxy/src/config.ts
++++ b/packages/mcp-proxy/src/config.ts
+@@ -13,6 +13,9 @@ export interface ProxyConfig {
+   runtimeArn: string;
+   runtimeUrl: string;
+   region: string;
++  /** Team Context: resource and scope for the delegated access token. */
++  resource: string;
++  scope: string;
+ }
+ 
+ export async function resolveConfig(): Promise<ProxyConfig> {
+@@ -25,8 +28,10 @@ export async function resolveConfig(): Promise<ProxyConfig> {
+   let issuer = process.env.SCL_ISSUER || "";
+   let runtimeArn = process.env.SCL_RUNTIME_ARN || "";
+   let runtimeUrl = process.env.SCL_RUNTIME_URL || "";
++  let resource = process.env.SCL_RESOURCE || "";
++  let scope = process.env.SCL_SCOPE || "";
+ 
+-  if (!clientId || !issuer || (!runtimeArn && !runtimeUrl)) {
++  if (!clientId || !issuer || (!runtimeArn && !runtimeUrl) || !resource || !scope) {
+     process.stderr.write("Discovering configuration from SSM...\n");
+     const ssm = new SSMClient({ region });
+ 
+@@ -48,16 +53,20 @@ export async function resolveConfig(): Promise<ProxyConfig> {
+     if (!clientId) clientId = await getParam(`${prefix}/mcp-client-id`);
+     if (!issuer) issuer = await getParam(`${prefix}/issuer`);
+     if (!runtimeArn && !runtimeUrl) runtimeArn = await getParam(`${prefix}/mcp/runtime-arn`);
++    if (!resource) resource = await getParam(`${prefix}/mcp/resource-url`);
++    if (!scope) scope = await getParam(`${prefix}/mcp/scope`);
+   }
+ 
+   if (!clientId) throw new Error("Could not resolve SCL_CLIENT_ID (set env var or check SSM)");
+   if (!issuer) throw new Error("Could not resolve SCL_ISSUER (set env var or check SSM)");
+   if (!runtimeArn && !runtimeUrl) throw new Error("Could not resolve runtime ARN (set env var or check SSM)");
++  if (!resource.startsWith("https://")) throw new Error("Could not resolve an https SCL_RESOURCE (set env var or check SSM)");
++  if (!scope || /\s/.test(scope)) throw new Error("Could not resolve a single SCL_SCOPE (set env var or check SSM)");
+ 
+   if (!runtimeUrl) {
+     const encodedArn = encodeURIComponent(runtimeArn);
+     runtimeUrl = `https://bedrock-agentcore.${region}.amazonaws.com/runtimes/${encodedArn}/invocations?qualifier=DEFAULT`;
+   }
+ 
+-  return { clientId, issuer, runtimeArn, runtimeUrl, region };
++  return { clientId, issuer, runtimeArn, runtimeUrl, region, resource, scope };
+ }
+diff --git a/packages/mcp-proxy/src/index.ts b/packages/mcp-proxy/src/index.ts
+index 65757c8..2a5dd21 100644
+--- a/packages/mcp-proxy/src/index.ts
++++ b/packages/mcp-proxy/src/index.ts
+@@ -69,7 +69,7 @@ async function main(): Promise<void> {
+   const config = await resolveConfig();
+ 
+   process.stderr.write("Authenticating...\n");
+-  const token = await getToken(config.clientId, config.issuer);
++  const token = await getToken(config.clientId, config.issuer, { resource: config.resource, scope: config.scope });
+   process.stderr.write("Authenticated.\n");
+ 
+   const uvxPath = findUvx();
+diff --git a/packages/mcp-proxy/tests/auth.test.ts b/packages/mcp-proxy/tests/auth.test.ts
+index 520a967..9846929 100644
+--- a/packages/mcp-proxy/tests/auth.test.ts
++++ b/packages/mcp-proxy/tests/auth.test.ts
+@@ -17,6 +17,7 @@ const {
+   discoverEndpoints,
+   refreshToken,
+   getToken,
++  authorizationParams,
+   isSafeBrowserUrl,
+   browserOpenCommand,
+ } = await import("../src/auth.js");
+@@ -90,7 +91,7 @@ describe("discoverEndpoints", () => {
+ });
+ 
+ describe("refreshToken", () => {
+-  it("returns the id_token and caches new tokens on success", async () => {
++  it("returns the access token, never the id_token, and caches new tokens on success", async () => {
+     const fetchMock = vi
+       .fn()
+       // 1st call: discovery
+@@ -107,7 +108,7 @@ describe("refreshToken", () => {
+ 
+     const token = await refreshToken("client", "https://idp", "oldr");
+ 
+-    expect(token).toBe("idt");
++    expect(token).toBe("acc");
+     // new refresh token persisted to cache
+     expect(loadCache()?.refresh_token).toBe("newr");
+   });
+@@ -190,7 +191,7 @@ describe("discoverEndpoints — malformed document", () => {
+ });
+ 
+ describe("getToken", () => {
+-  it("uses a cached refresh token and returns the refreshed id_token without a browser flow", async () => {
++  it("uses a cached refresh token and returns the refreshed access token without a browser flow", async () => {
+     saveCache({ access_token: "a", id_token: "i", refresh_token: "cachedR" });
+     const fetchMock = vi
+       .fn()
+@@ -204,8 +205,8 @@ describe("getToken", () => {
+       });
+     vi.stubGlobal("fetch", fetchMock);
+ 
+-    const token = await getToken("client", "https://idp");
+-    expect(token).toBe("idt2");
++    const token = await getToken("client", "https://idp", { resource: "https://gw.example", scope: "tc/source.read" });
++    expect(token).toBe("acc2");
+   });
+ });
+ 
+@@ -293,3 +294,22 @@ describe("browserOpenCommand", () => {
+     expect(browserOpenCommand("freebsd", OAUTH_URL)[0]).toBe("xdg-open");
+   });
+ });
++
++describe("authorizationParams", () => {
++  it("requests the Team Context scope and binds the token to the resource", () => {
++    const params = authorizationParams("client", "http://localhost:9876/cb", "st", "ch", {
++      resource: "https://gw.example",
++      scope: "tc/source.read",
++    });
++    expect(Object.fromEntries(params)).toEqual({
++      response_type: "code",
++      client_id: "client",
++      redirect_uri: "http://localhost:9876/cb",
++      scope: "openid email profile tc/source.read",
++      resource: "https://gw.example",
++      state: "st",
++      code_challenge: "ch",
++      code_challenge_method: "S256",
++    });
++  });
++});
+diff --git a/packages/mcp-proxy/tests/config.test.ts b/packages/mcp-proxy/tests/config.test.ts
+index 9681316..36113b2 100644
+--- a/packages/mcp-proxy/tests/config.test.ts
++++ b/packages/mcp-proxy/tests/config.test.ts
+@@ -24,6 +24,8 @@ const ENV_KEYS = [
+   "SCL_ISSUER",
+   "SCL_RUNTIME_ARN",
+   "SCL_RUNTIME_URL",
++  "SCL_RESOURCE",
++  "SCL_SCOPE",
+ ];
+ 
+ describe("resolveConfig", () => {
+@@ -49,6 +51,8 @@ describe("resolveConfig", () => {
+     process.env.SCL_CLIENT_ID = "cid";
+     process.env.SCL_ISSUER = "https://issuer.example";
+     process.env.SCL_RUNTIME_URL = "https://runtime.example/invoke";
++    process.env.SCL_RESOURCE = "https://gw.example";
++    process.env.SCL_SCOPE = "tc/source.read";
+     process.env.AWS_REGION = "eu-west-1";
+ 
+     const cfg = await resolveConfig();
+@@ -60,6 +64,8 @@ describe("resolveConfig", () => {
+       runtimeArn: "",
+       runtimeUrl: "https://runtime.example/invoke",
+       region: "eu-west-1",
++      resource: "https://gw.example",
++      scope: "tc/source.read",
+     });
+   });
+ 
+@@ -67,6 +73,8 @@ describe("resolveConfig", () => {
+     process.env.SCL_CLIENT_ID = "cid";
+     process.env.SCL_ISSUER = "iss";
+     process.env.SCL_RUNTIME_ARN = "arn:aws:bedrock-agentcore:us-east-1:123:runtime/abc";
++    process.env.SCL_RESOURCE = "https://gw.example";
++    process.env.SCL_SCOPE = "tc/source.read";
+ 
+     const cfg = await resolveConfig();
+ 
+@@ -86,6 +94,8 @@ describe("resolveConfig", () => {
+       const values: Record<string, string> = {
+         "/coa/mcp-client-id": "ssm-client",
+         "/coa/issuer": "https://ssm-issuer",
++        "/coa/mcp/resource-url": "https://ssm-gw.example",
++        "/coa/mcp/scope": "tc/source.read",
+       };
+       return Promise.resolve({ Parameter: { Value: values[name] ?? "" } });
+     });
+@@ -94,6 +104,8 @@ describe("resolveConfig", () => {
+ 
+     expect(cfg.clientId).toBe("ssm-client");
+     expect(cfg.issuer).toBe("https://ssm-issuer");
++    expect(cfg.resource).toBe("https://ssm-gw.example");
++    expect(cfg.scope).toBe("tc/source.read");
+     expect(sendMock).toHaveBeenCalled();
+   });
+ 
+@@ -106,6 +118,8 @@ describe("resolveConfig", () => {
+         "/myproj/mcp-client-id": "c",
+         "/myproj/issuer": "i",
+         "/myproj/mcp/runtime-arn": "arn:aws:x:us-east-1:1:runtime/r",
++        "/myproj/mcp/resource-url": "https://gw.example",
++        "/myproj/mcp/scope": "tc/source.read",
+       };
+       return Promise.resolve({ Parameter: { Value: values[cmd.input.Name] ?? "" } });
+     });
+@@ -151,4 +165,18 @@ describe("resolveConfig", () => {
+     await expect(resolveConfig()).rejects.toThrow(/SCL_CLIENT_ID/);
+     expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("access denied"));
+   });
++
++  it.each([
++    [{}, /SCL_RESOURCE/],
++    [{ SCL_RESOURCE: "http://gw.example" }, /SCL_RESOURCE/],
++    [{ SCL_RESOURCE: "https://gw.example" }, /SCL_SCOPE/],
++    [{ SCL_RESOURCE: "https://gw.example", SCL_SCOPE: "two scopes" }, /SCL_SCOPE/],
++  ])("requires the Team Context access token settings %o", async (env, error) => {
++    process.env.SCL_CLIENT_ID = "cid";
++    process.env.SCL_ISSUER = "iss";
++    process.env.SCL_RUNTIME_URL = "url";
++    Object.assign(process.env, env);
++    sendMock.mockResolvedValue({ Parameter: { Value: "" } });
++    await expect(resolveConfig()).rejects.toThrow(error);
++  });
+ });
+diff --git a/packages/mcp-server/src/coa_mcp/auth/claims.py b/packages/mcp-server/src/coa_mcp/auth/claims.py
+index e01505b..d97891b 100644
+--- a/packages/mcp-server/src/coa_mcp/auth/claims.py
++++ b/packages/mcp-server/src/coa_mcp/auth/claims.py
+@@ -6,6 +6,11 @@
+ Verifies the JWT signature here as defense in depth, in case the AgentCore
+ authorizer is misconfigured or bypassed. Reuses ``coa_common.auth``; the issuer
+ comes from ``JWT_ISSUER_URL``.
++
++Team Context accepts only delegated Cognito access tokens: ``aud`` must be the
++resource URL in ``JWT_AUDIENCE``, ``client_id`` the MCP client in
++``JWT_CLIENT_ID``, and ``scope`` must contain ``JWT_SCOPE``. ID tokens carry no
++scope and are rejected; the client ID is never accepted in place of ``aud``.
+ """
+ 
+ from __future__ import annotations
+@@ -46,7 +51,7 @@ def _get_authorizer() -> TokenAuthorizer:
+     return build_token_authorizer(
+         issuer=issuer,
+         region=os.environ["AWS_REGION"],
+-        client_id=os.environ.get("JWT_CLIENT_ID"),
++        client_id=os.environ["JWT_AUDIENCE"],
+         jwks_uri=os.environ.get("JWT_JWKS_URI") or None,
+         group_claim_name=os.environ.get("GROUP_CLAIM_NAME", "groups"),
+     )
+@@ -73,6 +78,16 @@ def extract_caller_identity(authorization_header: str | None) -> CallerIdentity:
+         logger.warning("jwt_verification_failed", error=str(e))
+         raise ClaimsExtractionError(f"JWT verification failed: {e}") from e
+ 
++    scopes = claims.get("scope")
++    if (
++        claims.get("token_use") != "access"
++        or claims.get("aud") != os.environ["JWT_AUDIENCE"]
++        or claims.get("client_id") != os.environ["JWT_CLIENT_ID"]
++        or not isinstance(scopes, str)
++        or os.environ["JWT_SCOPE"] not in scopes.split()
++    ):
++        raise ClaimsExtractionError("JWT is not a delegated access token for this resource")
++
+     user_id = claims.get("sub") or claims.get("user_id") or claims.get("username")
+     if not user_id:
+         raise ClaimsExtractionError("JWT lacks required 'sub' / 'user_id' claim for delegating user")
+diff --git a/packages/mcp-server/tests/unit/conftest.py b/packages/mcp-server/tests/unit/conftest.py
+index ee0d27d..56ae3dc 100644
+--- a/packages/mcp-server/tests/unit/conftest.py
++++ b/packages/mcp-server/tests/unit/conftest.py
+@@ -14,7 +14,10 @@ from cryptography.hazmat.primitives.asymmetric import rsa
+ 
+ _TEST_KID = "test-kid-1"
+ _TEST_ISSUER = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_TestPool"
+-_TEST_AUDIENCE = "test-audience"
++_TEST_AUDIENCE = "https://gateway.example.test/team-context"
++_TEST_CLIENT_ID = "mcpclient123"
++_TEST_SCOPE = "team-context/source.read"
++DELEGATED_CLAIMS = {"client_id": _TEST_CLIENT_ID, "token_use": "access", "scope": f"openid {_TEST_SCOPE}"}
+ 
+ _private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+ 
+@@ -58,6 +61,7 @@ def create_test_token(
+         "cognito:groups": roles or ["viewer"],
+         "iss": issuer,
+         "aud": audience,
++        **DELEGATED_CLAIMS,
+         "exp": int(time.time()) + exp_offset,
+     }
+     if email is not None:
+@@ -71,7 +75,9 @@ def _mock_jwks(monkeypatch):
+     from coa_mcp.auth import claims
+ 
+     monkeypatch.setenv("JWT_ISSUER_URL", _TEST_ISSUER)
+-    monkeypatch.setenv("JWT_CLIENT_ID", _TEST_AUDIENCE)
++    monkeypatch.setenv("JWT_AUDIENCE", _TEST_AUDIENCE)
++    monkeypatch.setenv("JWT_CLIENT_ID", _TEST_CLIENT_ID)
++    monkeypatch.setenv("JWT_SCOPE", _TEST_SCOPE)
+     monkeypatch.setenv("AWS_REGION", "us-east-1")
+     claims._get_authorizer.cache_clear()
+ 
+diff --git a/packages/mcp-server/tests/unit/test_claims.py b/packages/mcp-server/tests/unit/test_claims.py
+index a882238..1ab5ffc 100644
+--- a/packages/mcp-server/tests/unit/test_claims.py
++++ b/packages/mcp-server/tests/unit/test_claims.py
+@@ -12,7 +12,7 @@ from coa_mcp.auth.claims import (
+     extract_caller_identity,
+ )
+ 
+-from .conftest import _TEST_AUDIENCE, _TEST_ISSUER, _TEST_KID, _private_key, create_test_token
++from .conftest import DELEGATED_CLAIMS, _TEST_AUDIENCE, _TEST_ISSUER, _TEST_KID, _private_key, create_test_token
+ 
+ 
+ @pytest.mark.unit
+@@ -68,6 +68,7 @@ class TestExtractCallerIdentity:
+                 "namespaces": "sales, hr ,  finance",
+                 "iss": _TEST_ISSUER,
+                 "aud": _TEST_AUDIENCE,
++                **DELEGATED_CLAIMS,
+                 "exp": int(time.time()) + 3600,
+             },
+             _private_key,
+@@ -84,6 +85,7 @@ class TestExtractCallerIdentity:
+                 "username": "carol",
+                 "iss": _TEST_ISSUER,
+                 "aud": _TEST_AUDIENCE,
++                **DELEGATED_CLAIMS,
+                 "exp": int(time.time()) + 3600,
+             },
+             _private_key,
+@@ -110,6 +112,7 @@ class TestSignatureVerification:
+                 "cognito:groups": ["admin"],
+                 "iss": _TEST_ISSUER,
+                 "aud": _TEST_AUDIENCE,
++                **DELEGATED_CLAIMS,
+                 "exp": int(time.time()) + 3600,
+             },
+             attacker_key,
+@@ -146,6 +149,7 @@ class TestSignatureVerification:
+                 "sub": "attacker",
+                 "iss": _TEST_ISSUER,
+                 "aud": _TEST_AUDIENCE,
++                **DELEGATED_CLAIMS,
+                 "exp": int(time.time()) + 3600,
+             },
+             _private_key,
+@@ -212,6 +216,7 @@ class TestEmailExtraction:
+                 "email": None,
+                 "iss": _TEST_ISSUER,
+                 "aud": _TEST_AUDIENCE,
++                **DELEGATED_CLAIMS,
+                 "exp": int(time.time()) + 3600,
+             },
+             _private_key,
+@@ -220,3 +225,49 @@ class TestEmailExtraction:
+         )
+         identity = extract_caller_identity(f"Bearer {token}")
+         assert identity.email == ""
++
++
++@pytest.mark.unit
++class TestDelegatedAccessTokenOnly:
++    """Team Context accepts only resource-bound access tokens issued to the MCP client."""
++
++    @staticmethod
++    def _token(**changes):
++        payload = {"sub": "alice", "iss": _TEST_ISSUER, "aud": _TEST_AUDIENCE, **DELEGATED_CLAIMS,
++                   "exp": int(time.time()) + 3600, **changes}
++        payload = {key: value for key, value in payload.items() if value is not None}
++        return "Bearer " + jwt.encode(payload, _private_key, algorithm="RS256", headers={"kid": _TEST_KID})
++
++    def test_delegated_access_token_is_accepted(self):
++        assert extract_caller_identity(self._token()).user_id == "alice"
++
++    @pytest.mark.parametrize(
++        "changes",
++        [
++            {"token_use": "id", "scope": None},
++            {"token_use": "id"},
++            {"token_use": None},
++            {"scope": None},
++            {"scope": "openid"},
++            {"scope": "openid team-context/source.read.extra"},
++            {"scope": ["team-context/source.read"]},
++            {"client_id": "webclient456"},
++            {"client_id": None},
++            {"aud": [_TEST_AUDIENCE]},
++        ],
++    )
++    def test_non_delegated_tokens_are_rejected(self, changes):
++        with pytest.raises(ClaimsExtractionError, match="delegated access token"):
++            extract_caller_identity(self._token(**changes))
++
++    def test_client_id_never_substitutes_for_missing_audience(self):
++        with pytest.raises(ClaimsExtractionError):
++            extract_caller_identity(self._token(aud=None, client_id=_TEST_AUDIENCE))
++        with pytest.raises(ClaimsExtractionError):
++            extract_caller_identity(self._token(aud=None))
++
++    @pytest.mark.parametrize("name", ["JWT_AUDIENCE", "JWT_CLIENT_ID", "JWT_SCOPE"])
++    def test_missing_configuration_fails_closed(self, monkeypatch, name):
++        monkeypatch.delenv(name)
++        with pytest.raises(KeyError, match=name):
++            extract_caller_identity(self._token())
+diff --git a/packages/mcp-server/tests/unit/test_server.py b/packages/mcp-server/tests/unit/test_server.py
+index b4b6c4d..cf09816 100644
+--- a/packages/mcp-server/tests/unit/test_server.py
++++ b/packages/mcp-server/tests/unit/test_server.py
+@@ -19,7 +19,7 @@ from coa_mcp.auth.grant_resolver import GrantResolutionError
+ from coa_mcp.tools.execution import ContextManagerError
+ from mcp.server.fastmcp.exceptions import ToolError
+ 
+-from .conftest import _TEST_AUDIENCE, _TEST_ISSUER, _TEST_KID, _private_key, create_test_token
++from .conftest import DELEGATED_CLAIMS, _TEST_AUDIENCE, _TEST_ISSUER, _TEST_KID, _private_key, create_test_token
+ 
+ # Stands in for the policy text ``_evaluate_cedar`` returns on allow. It is not
+ # valid Cedar, so every follow-up schema-view evaluation denies (fail closed).
+@@ -187,6 +187,7 @@ class TestResolveCallerAndProfile:
+             "cognito:groups": ["viewer"],
+             "iss": _TEST_ISSUER,
+             "aud": _TEST_AUDIENCE,
++            **DELEGATED_CLAIMS,
+             "exp": int(time.time()) + 3600,
+         }
+         token = jwt.encode(payload, _private_key, algorithm="RS256", headers={"kid": _TEST_KID})
+diff --git a/packages/web-app/src/api-hooks/use-playground-stream.ts b/packages/web-app/src/api-hooks/use-playground-stream.ts
+index 6f8f996..5940db7 100644
+--- a/packages/web-app/src/api-hooks/use-playground-stream.ts
++++ b/packages/web-app/src/api-hooks/use-playground-stream.ts
+@@ -69,7 +69,7 @@ export function usePlaygroundStream({
+       controllerRef.current = controller;
+       setIsStreaming(true);
+ 
+-      // Get ID token and user sub (carries email + groups for Cedar auth; AgentCore validates aud)
++      // Team Context: the gateway accepts only the delegated access token.
+       // Sub feeds X-Amzn-Bedrock-AgentCore-Runtime-Session-Id (must be ≥33 chars,
+       // sticky routing) — deriveRuntimeSessionId pads/normalizes since some IdPs
+       // issue short subs (e.g. "jdoe") that fail that constraint as-is.
+@@ -77,7 +77,7 @@ export function usePlaygroundStream({
+       let runtimeSessionId: string | undefined;
+       try {
+         const provider = OIDCProvider.build(oidcConfig);
+-        token = await provider.getIdToken();
++        token = await provider.getAccessToken();
+         const user = await provider.getUser();
+         runtimeSessionId = deriveRuntimeSessionId(user?.profile?.sub);
+         if (!token) {
+diff --git a/packages/web-app/src/api-hooks/use-sessions.test.ts b/packages/web-app/src/api-hooks/use-sessions.test.ts
+index 2414ed3..b614df7 100644
+--- a/packages/web-app/src/api-hooks/use-sessions.test.ts
++++ b/packages/web-app/src/api-hooks/use-sessions.test.ts
+@@ -7,7 +7,7 @@ import { vi, describe, it, expect, beforeEach } from "vitest";
+ vi.mock("@auth", () => ({
+   OIDCProvider: {
+     build: () => ({
+-      getIdToken: vi.fn().mockResolvedValue("mock-token"),
++      getAccessToken: vi.fn().mockResolvedValue("mock-token"),
+       getUser: vi.fn().mockResolvedValue({
+         profile: { sub: "12345678-abcd-1234-abcd-1234567890ab" },
+       }),
+diff --git a/packages/web-app/src/auth/OIDCProvider.ts b/packages/web-app/src/auth/OIDCProvider.ts
+index 8248453..d6bb6f2 100644
+--- a/packages/web-app/src/auth/OIDCProvider.ts
++++ b/packages/web-app/src/auth/OIDCProvider.ts
+@@ -17,6 +17,10 @@ export interface OidcConfig {
+   onLoginRedirectPath?: string;
+   /** Path to redirect after logout. @default "/" */
+   onLogoutRedirectPath?: string;
++  /** Team Context: RFC 8707 resource bound into the access token's `aud`. */
++  resource?: string;
++  /** Team Context: custom scope the Context Manager gateway requires. */
++  scope?: string;
+ }
+ 
+ let instance: OIDCProvider | undefined;
+@@ -45,7 +49,8 @@ export class OIDCProvider {
+       redirect_uri: loginRedirect,
+       post_logout_redirect_uri: logoutRedirect,
+       response_type: "code",
+-      scope: "email openid profile",
++      scope: config.scope ? `email openid profile ${config.scope}` : "email openid profile",
++      ...(config.resource && { extraQueryParams: { resource: config.resource } }),
+       // Proactively renew the token before it expires so an expired/invalid
+       // session is detected promptly. When renewal fails, oidc-client-ts emits
+       // `silentRenewError` (and ultimately `accessTokenExpired`), which the
+diff --git a/packages/web-app/src/components/RuntimeContext/index.tsx b/packages/web-app/src/components/RuntimeContext/index.tsx
+index 3eab9fe..1788f6f 100644
+--- a/packages/web-app/src/components/RuntimeContext/index.tsx
++++ b/packages/web-app/src/components/RuntimeContext/index.tsx
+@@ -68,6 +68,8 @@ export const RuntimeContextProvider: React.FC<PropsWithChildren> = ({
+         const oidcConfig: OidcConfig = {
+           authority: config.authority,
+           clientId: config.clientId,
++          ...(config.accessTokenResource && { resource: config.accessTokenResource }),
++          ...(config.accessTokenScope && { scope: config.accessTokenScope }),
+         };
+         setRuntimeContext({
+           ...config,
+diff --git a/packages/web-app/src/utils/invoke-agentcore.ts b/packages/web-app/src/utils/invoke-agentcore.ts
+index c18a5e9..a209fbd 100644
+--- a/packages/web-app/src/utils/invoke-agentcore.ts
++++ b/packages/web-app/src/utils/invoke-agentcore.ts
+@@ -55,7 +55,8 @@ export async function invokeAgentCore(
+ 
+   try {
+     const provider = OIDCProvider.build(oidcConfig);
+-    const token = await provider.getIdToken();
++    // Team Context: the gateway accepts only the delegated access token.
++    const token = await provider.getAccessToken();
+     if (!token) return null;
+     const user = await provider.getUser();
+     const runtimeSessionId = deriveRuntimeSessionId(user?.profile?.sub);
+diff --git a/packages/web-app/tests/unit/auth/oidc-access-token.test.ts b/packages/web-app/tests/unit/auth/oidc-access-token.test.ts
+new file mode 100644
+index 0000000..4030807
+--- /dev/null
++++ b/packages/web-app/tests/unit/auth/oidc-access-token.test.ts
+@@ -0,0 +1,38 @@
++// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
++// SPDX-License-Identifier: Apache-2.0
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const settings: Record<string, unknown>[] = [];
++vi.mock("oidc-client-ts", () => ({
++  UserManager: vi.fn(function (value: Record<string, unknown>) {
++    settings.push(value);
++    return { events: { addUserLoaded: vi.fn(), addUserUnloaded: vi.fn() } };
++  }),
++  WebStorageStateStore: vi.fn(),
++}));
++
++beforeEach(() => {
++  settings.length = 0;
++  vi.resetModules();
++});
++
++describe("OIDCProvider delegated access token request", () => {
++  it("requests the Team Context scope and binds the access token to the resource", async () => {
++    const { OIDCProvider } = await import("../../../src/auth/OIDCProvider");
++    OIDCProvider.build({
++      authority: "https://idp.example.test", clientId: "client",
++      resource: "https://gateway.example.test", scope: "team-context/source.read",
++    });
++    expect(settings[0]).toMatchObject({
++      scope: "email openid profile team-context/source.read",
++      extraQueryParams: { resource: "https://gateway.example.test" },
++    });
++  });
++
++  it("keeps the upstream request when no resource or scope is configured", async () => {
++    const { OIDCProvider } = await import("../../../src/auth/OIDCProvider");
++    OIDCProvider.build({ authority: "https://idp.example.test", clientId: "client" });
++    expect(settings[0].scope).toBe("email openid profile");
++    expect(settings[0]).not.toHaveProperty("extraQueryParams");
++  });
++});
+diff --git a/packages/web-app/tests/unit/components/runtime-access-token.test.tsx b/packages/web-app/tests/unit/components/runtime-access-token.test.tsx
+new file mode 100644
+index 0000000..5b1e933
+--- /dev/null
++++ b/packages/web-app/tests/unit/components/runtime-access-token.test.tsx
+@@ -0,0 +1,30 @@
++// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
++// SPDX-License-Identifier: Apache-2.0
++import { render, screen, waitFor } from "@testing-library/react";
++import React, { useContext } from "react";
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { RuntimeConfigContext, RuntimeContextProvider } from "../../../src/components/RuntimeContext";
++
++const Consumer = () => {
++  const ctx = useContext(RuntimeConfigContext);
++  return <span data-testid="oidc">{ctx ? JSON.stringify(ctx.oidcConfig) : ""}</span>;
++};
++
++async function oidcConfigFor(config: Record<string, string>) {
++  vi.spyOn(globalThis, "fetch").mockResolvedValue({ ok: true, json: () => Promise.resolve(config) } as Response);
++  render(<RuntimeContextProvider><Consumer /></RuntimeContextProvider>);
++  await waitFor(() => expect(screen.getByTestId("oidc").textContent).not.toBe(""));
++  return JSON.parse(screen.getByTestId("oidc").textContent ?? "{}");
++}
++
++afterEach(() => vi.restoreAllMocks());
++describe("Runtime access token settings", () => {
++  const base = { region: "us-east-1", authority: "https://idp.example.test", clientId: "client" };
++  it("passes the gateway resource and scope to the OIDC client", async () => {
++    expect(await oidcConfigFor({ ...base, accessTokenResource: "https://gateway.example.test", accessTokenScope: "team-context/source.read" }))
++      .toEqual({ authority: base.authority, clientId: "client", resource: "https://gateway.example.test", scope: "team-context/source.read" });
++  });
++  it("omits them when the deployment has no gateway", async () => {
++    expect(await oidcConfigFor(base)).toEqual({ authority: base.authority, clientId: "client" });
++  });
++});
+diff --git a/packages/web-app/tests/unit/utils/gateway-requests.test.tsx b/packages/web-app/tests/unit/utils/gateway-requests.test.tsx
+index 6a634dd..5f71735 100644
+--- a/packages/web-app/tests/unit/utils/gateway-requests.test.tsx
++++ b/packages/web-app/tests/unit/utils/gateway-requests.test.tsx
+@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
+ import { invokeAgentCore } from "@utils/invoke-agentcore";
+ import { usePlaygroundStream } from "../../../src/api-hooks/use-playground-stream";
+ 
+-vi.mock("@auth", () => ({ OIDCProvider: { build: () => ({ getIdToken: async () => "test-token", getUser: async () => ({ profile: { sub: "user-123" } }) }) } }));
++vi.mock("@auth", () => ({ OIDCProvider: { build: () => ({ getIdToken: async () => "id-token", getAccessToken: async () => "test-token", getUser: async () => ({ profile: { sub: "user-123" } }) }) } }));
+ const endpoint = "https://gateway.example.test/query/invocations";
+ const oidcConfig = { authority: "https://idp.example.test", clientId: "client" };
+ afterEach(() => vi.unstubAllGlobals());
