@@ -78,10 +78,10 @@ index 80e4b86..ba5ce7f 100644
          callbackUrls: ["http://localhost:9876/oauth/callback"],
          logoutUrls: ["http://localhost:9876/"],
 diff --git a/infra/lib/stacks/foundation/web-stack.ts b/infra/lib/stacks/foundation/web-stack.ts
-index 1468873..007ba30 100644
+index f2f8d1c..ce3fd8e 100644
 --- a/infra/lib/stacks/foundation/web-stack.ts
 +++ b/infra/lib/stacks/foundation/web-stack.ts
-@@ -375,7 +375,11 @@ export class WebStack extends SCLStack {
+@@ -378,7 +378,11 @@ export class WebStack extends SCLStack {
                ...(this.envName === "dev" ? ["ALLOW_USER_PASSWORD_AUTH"] : []),
              ],
              AllowedOAuthFlows: ["code"],
@@ -247,7 +247,7 @@ index 77d3b91..e20f0c6 100644
  function buildStack(
    userDetails = {
 diff --git a/infra/test/foundation/web-stack.test.ts b/infra/test/foundation/web-stack.test.ts
-index 7e09ab2..19ad66b 100644
+index 827b417..d5c6120 100644
 --- a/infra/test/foundation/web-stack.test.ts
 +++ b/infra/test/foundation/web-stack.test.ts
 @@ -15,6 +15,11 @@ import {

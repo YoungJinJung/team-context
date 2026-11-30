@@ -41,10 +41,10 @@ index c8dd80a..8c138c3 100644
 +export { TeamContextGatewayStack } from "./team-context-gateway-stack";
  export { VkgStack } from "./vkg-stack";
 diff --git a/infra/lib/stacks/services/serve-stack.ts b/infra/lib/stacks/services/serve-stack.ts
-index adfc61c..7b38a50 100644
+index 29d1781..65f8df9 100644
 --- a/infra/lib/stacks/services/serve-stack.ts
 +++ b/infra/lib/stacks/services/serve-stack.ts
-@@ -760,6 +760,22 @@ export class ServeStack extends SCLStack {
+@@ -764,6 +764,22 @@ export class ServeStack extends SCLStack {
          { HostingEnvironments: [{ Arn: gatewayArn }] },
        );
  
@@ -144,7 +144,7 @@ index 0000000..074f6ca
 +  }
 +}
 diff --git a/infra/test/services/serve-stack.test.ts b/infra/test/services/serve-stack.test.ts
-index cd7d91c..58fa27d 100644
+index 309975e..528ffe2 100644
 --- a/infra/test/services/serve-stack.test.ts
 +++ b/infra/test/services/serve-stack.test.ts
 @@ -29,6 +29,7 @@ const BASE_CONTEXT = {
@@ -155,7 +155,7 @@ index cd7d91c..58fa27d 100644
    team_context_resource_url: "https://tc-0123456789.gateway.bedrock-agentcore.us-east-1.amazonaws.com",
    team_context_scope: "team-context/source.read",
    context_manager_image_uri:
-@@ -102,6 +103,34 @@ describe("ServeStack - delegated access tokens", () => {
+@@ -101,6 +102,34 @@ describe("ServeStack - delegated access tokens", () => {
    });
  });
  

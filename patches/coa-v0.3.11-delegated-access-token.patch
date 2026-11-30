@@ -1,16 +1,16 @@
 diff --git a/infra/lib/stacks/foundation/web-stack.ts b/infra/lib/stacks/foundation/web-stack.ts
-index 4cc9207..1468873 100644
+index 0dba0ac..f2f8d1c 100644
 --- a/infra/lib/stacks/foundation/web-stack.ts
 +++ b/infra/lib/stacks/foundation/web-stack.ts
-@@ -15,6 +15,7 @@ import { resolveContext } from "../../context";
- import { fromRoot } from "../../paths";
+@@ -16,6 +16,7 @@ import { fromRoot } from "../../paths";
  import { graphSourcesEnabled } from "../../utils/graph-sources";
+ import { teamContextEnvironment } from "../../utils/team-context-env";
  import { CustomDomainConfig } from "../../types";
 +import { delegatedAccessToken } from "../services/team-context-access-token";
  
  /**
   * Read the monorepo version from the repo-root VERSION file (the single source
-@@ -49,6 +50,8 @@ export function buildRuntimeConfig(args: {
+@@ -50,6 +51,8 @@ export function buildRuntimeConfig(args: {
    serveGatewayArn?: string;
    serveGatewayTarget?: string;
    serveGatewayAccount?: string;
@@ -19,7 +19,7 @@ index 4cc9207..1468873 100644
    mcpRuntimeArn?: string;
    version?: string;
    graphSourcesEnabled?: boolean;
-@@ -62,6 +65,8 @@ export function buildRuntimeConfig(args: {
+@@ -63,6 +66,8 @@ export function buildRuntimeConfig(args: {
      serveGatewayArn,
      serveGatewayTarget,
      serveGatewayAccount,
@@ -28,7 +28,7 @@ index 4cc9207..1468873 100644
      mcpRuntimeArn,
      version,
      graphSourcesEnabled,
-@@ -75,6 +80,8 @@ export function buildRuntimeConfig(args: {
+@@ -76,6 +81,8 @@ export function buildRuntimeConfig(args: {
      ...(serveGatewayArn && { serveGatewayArn }),
      ...(serveGatewayTarget && { serveGatewayTarget }),
      ...(serveGatewayAccount && { serveGatewayAccount }),
@@ -37,7 +37,7 @@ index 4cc9207..1468873 100644
      ...(mcpRuntimeArn && { mcpRuntimeArn }),
      ...(version && { version }),
      // Written only when on, so an off deployment's runtime-config is unchanged.
-@@ -227,6 +234,7 @@ export class WebStack extends SCLStack {
+@@ -230,6 +237,7 @@ export class WebStack extends SCLStack {
        }
      }
  
@@ -45,17 +45,17 @@ index 4cc9207..1468873 100644
      const runtimeConfig = buildRuntimeConfig({
        region: this.region,
        stage: this.envName,
-@@ -237,6 +245,8 @@ export class WebStack extends SCLStack {
+@@ -240,6 +248,8 @@ export class WebStack extends SCLStack {
          serveGatewayArn: gatewayArn,
          serveGatewayTarget: gatewayTarget,
-         serveGatewayAccount: this.account,
+         serveGatewayAccount: gatewayEnv?.account,
 +        accessTokenResource: accessToken?.resourceUrl,
 +        accessTokenScope: accessToken?.scope,
        }),
        mcpRuntimeArn,
        version: readRepoVersion(),
 diff --git a/infra/lib/stacks/services/mcp-stack.ts b/infra/lib/stacks/services/mcp-stack.ts
-index aeaa663..894d15f 100644
+index 33cf734..32ca89f 100644
 --- a/infra/lib/stacks/services/mcp-stack.ts
 +++ b/infra/lib/stacks/services/mcp-stack.ts
 @@ -14,6 +14,7 @@ import {
@@ -66,7 +66,7 @@ index aeaa663..894d15f 100644
  import { retainAgentCoreSecurityGroup } from "../../utils/agentcore-teardown";
  import { brandEnv } from "../../utils/brand-env";
  import { parseEcrImageUri } from "../../utils/ecr-utils";
-@@ -67,6 +68,7 @@ export class McpStack extends SCLStack {
+@@ -71,6 +72,7 @@ export class McpStack extends SCLStack {
      // IdP issuer and MCP client ID via SSM (avoids a cross-stack export on the
      // auth stack's UserPool/McpClient — see idp-authentication-stack.ts for the
      // writer).
@@ -74,7 +74,7 @@ index aeaa663..894d15f 100644
      const issuerUrl = ssm.StringParameter.valueForStringParameter(
        this,
        `${ssmPrefix}/issuer`,
-@@ -133,18 +135,9 @@ export class McpStack extends SCLStack {
+@@ -137,18 +139,9 @@ export class McpStack extends SCLStack {
        agentRuntimeArtifact:
          bedrockagentcore.AgentRuntimeArtifact.fromImageUri(imageUri),
        protocolConfiguration: bedrockagentcore.ProtocolType.MCP,
@@ -96,7 +96,7 @@ index aeaa663..894d15f 100644
        networkConfiguration:
          bedrockagentcore.RuntimeNetworkConfiguration.usingVpc(this, {
            vpc: props.vpc,
-@@ -182,7 +175,9 @@ export class McpStack extends SCLStack {
+@@ -186,7 +179,9 @@ export class McpStack extends SCLStack {
          // Independent JWT verification (defense in depth behind the AgentCore
          // authorizer); callers are the MCP/CLI client, so use mcpClientId.
          JWT_ISSUER_URL: issuerUrl,
@@ -106,7 +106,7 @@ index aeaa663..894d15f 100644
        },
        description:
          "MCP Server - protocol adapter with PKCE auth, forwards execution to Context Manager",
-@@ -244,6 +239,19 @@ export class McpStack extends SCLStack {
+@@ -248,6 +243,19 @@ export class McpStack extends SCLStack {
        description: "AgentCore Runtime ARN for the MCP Server",
      });
  
@@ -127,7 +127,7 @@ index aeaa663..894d15f 100644
        parameterName: `${ssmPrefix}/mcp/runtime-role-arn`,
        stringValue: runtime.role!.roleArn,
 diff --git a/infra/lib/stacks/services/serve-stack.ts b/infra/lib/stacks/services/serve-stack.ts
-index cec1ba6..adfc61c 100644
+index ffe1e30..29d1781 100644
 --- a/infra/lib/stacks/services/serve-stack.ts
 +++ b/infra/lib/stacks/services/serve-stack.ts
 @@ -3,6 +3,7 @@
@@ -138,7 +138,7 @@ index cec1ba6..adfc61c 100644
  import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
  import * as ec2 from "aws-cdk-lib/aws-ec2";
  import * as iam from "aws-cdk-lib/aws-iam";
-@@ -490,19 +491,13 @@ export class ServeStack extends SCLStack {
+@@ -491,19 +492,13 @@ export class ServeStack extends SCLStack {
          runtimeName,
          agentRuntimeArtifact:
            bedrockagentcore.AgentRuntimeArtifact.fromImageUri(imageUri),
@@ -217,7 +217,7 @@ index 0000000..f9b86d3
 +  );
 +}
 diff --git a/infra/test/foundation/web-stack.test.ts b/infra/test/foundation/web-stack.test.ts
-index 765c36e..7e09ab2 100644
+index 6834b4f..827b417 100644
 --- a/infra/test/foundation/web-stack.test.ts
 +++ b/infra/test/foundation/web-stack.test.ts
 @@ -535,7 +535,11 @@ describe("WebStack (CSP hosted-UI origin)", () => {
@@ -231,10 +231,10 @@ index 765c36e..7e09ab2 100644
 +    team_context_resource_url: resource, team_context_scope: "team-context/source.read",
 +  };
  
-   function synth(overrides: Record<string, unknown> = {}, customPolicy?: string): Template {
+   function synth(overrides: Record<string, unknown> = {}, customPolicy?: string, withEnv = true): Template {
      const app = new cdk.App({ context: { ...context, ...overrides } });
-@@ -568,6 +572,40 @@ describe("WebStack - gateway routing", () => {
-     expect(() => synth(overrides)).toThrow("Invalid Context Manager gateway configuration");
+@@ -585,6 +589,40 @@ describe("WebStack - gateway routing", () => {
+     }
    });
  
 +  test("ships the delegated access token resource and scope in runtime config", () => {
@@ -275,7 +275,7 @@ index 765c36e..7e09ab2 100644
      expect(() => synth({}, "connect-src https:")).toThrow("Invalid Context Manager gateway configuration");
    });
 diff --git a/infra/test/services/mcp-stack.test.ts b/infra/test/services/mcp-stack.test.ts
-index 96d0298..cae4d28 100644
+index 2ada8d4..929a56e 100644
 --- a/infra/test/services/mcp-stack.test.ts
 +++ b/infra/test/services/mcp-stack.test.ts
 @@ -19,6 +19,8 @@ const TEST_CONTEXT = {
@@ -347,7 +347,7 @@ index 96d0298..cae4d28 100644
      const ref = field(jwtClientId, "Ref");
      expect(typeof ref).toBe("string");
      const parameter = field(
-@@ -429,3 +447,30 @@ describe("McpStack - gateway routing", () => {
+@@ -446,3 +464,30 @@ describe("McpStack - gateway routing", () => {
      expect(() => synth(gatewayArn, target)).toThrow("Invalid Context Manager gateway configuration");
    });
  });
@@ -379,7 +379,7 @@ index 96d0298..cae4d28 100644
 +  });
 +});
 diff --git a/infra/test/services/serve-stack.test.ts b/infra/test/services/serve-stack.test.ts
-index bc0389f..cd7d91c 100644
+index d39de6c..309975e 100644
 --- a/infra/test/services/serve-stack.test.ts
 +++ b/infra/test/services/serve-stack.test.ts
 @@ -29,6 +29,8 @@ const BASE_CONTEXT = {
@@ -391,7 +391,7 @@ index bc0389f..cd7d91c 100644
    context_manager_image_uri:
      "123456789012.dkr.ecr.us-east-1.amazonaws.com/coa-dev:latest",
    "aws:cdk:bundling-stacks": [],
-@@ -69,6 +71,37 @@ function createStack(contextOverrides: Record<string, unknown> = {}): Template {
+@@ -68,6 +70,37 @@ function createStack(contextOverrides: Record<string, unknown> = {}, withEnv = t
    return Template.fromStack(stack);
  }
  

@@ -32,6 +32,14 @@ def run(checkout):
         subprocess.run(['git', 'clone', '--shared', '--quiet', str(source), str(root)], check=True)
         patch = subprocess.run(['git', 'diff', '--binary', 'HEAD'], cwd=source, capture_output=True, check=True).stdout
         subprocess.run(['git', 'apply', '-'], cwd=root, input=patch, check=True)
+        # Patches add new files, which `git diff HEAD` leaves out.
+        untracked = subprocess.run(['git', 'ls-files', '--others', '--exclude-standard', '-z'], cwd=source,
+                                   capture_output=True, check=True).stdout.split(b'\0')
+        for relative in filter(None, untracked):
+            target = root / relative.decode()
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((source / relative.decode()).read_bytes())
         for relative in (Path('.'), Path('infra'), Path('libs/ts-shared')):
             modules = source / relative / 'node_modules'
             if modules.exists():

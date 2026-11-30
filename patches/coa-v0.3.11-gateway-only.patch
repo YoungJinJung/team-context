@@ -1,17 +1,29 @@
+diff --git a/infra/lib/stacks/services/serve-stack.ts b/infra/lib/stacks/services/serve-stack.ts
+index 3af4baf..ffe1e30 100644
 --- a/infra/lib/stacks/services/serve-stack.ts
 +++ b/infra/lib/stacks/services/serve-stack.ts
-@@ -748,6 +748,23 @@
+@@ -22,6 +22,7 @@ import { agentCoreSupportedSubnets } from "../../utils/agentcore-az";
+ import { retainAgentCoreSecurityGroup } from "../../utils/agentcore-teardown";
+ import { brandEnv } from "../../utils/brand-env";
+ import { parseEcrImageUri } from "../../utils/ecr-utils";
++import { teamContextEnvironment } from "../../utils/team-context-env";
+ import {
+   GRAPH_SOURCES_ENV,
+   graphSourcesEnabled,
+@@ -748,6 +749,26 @@ export class ServeStack extends SCLStack {
          description: "Context Manager orchestration service",
        });
--
-+
+ 
 +      // Private-source access requires every runtime invocation to pass through the gateway.
 +      const gatewayArn = this.node.tryGetContext("team_context_gateway_arn");
 +      const gatewayMatch = typeof gatewayArn === "string"
 +        ? /^arn:(aws(?:-[a-z]+)*):bedrock-agentcore:([a-z0-9-]+):([0-9]{12}):gateway\/((?:[0-9a-z]-?){1,100}-[0-9a-z]{10})$/.exec(gatewayArn)
 +        : null;
-+      if (!gatewayMatch || gatewayMatch[2] !== region || gatewayMatch[3] !== account) {
-+        throw new Error("team_context_gateway_arn must identify a gateway in this account and region");
++      {
++        const { region, account } = teamContextEnvironment(this);
++        if (!gatewayMatch || gatewayMatch[2] !== region || gatewayMatch[3] !== account) {
++          throw new Error("team_context_gateway_arn must identify a gateway in this account and region");
++        }
 +      }
 +      const cfnRuntime = runtime.node.defaultChild;
 +      if (!(cfnRuntime instanceof cdk.CfnResource)) {
@@ -25,9 +37,37 @@
        // Grant runtime access to Memory (short-term read/write for session history)
        memory.grantWrite(runtime);
        memory.grantRead(runtime);
+diff --git a/infra/lib/utils/team-context-env.ts b/infra/lib/utils/team-context-env.ts
+new file mode 100644
+index 0000000..f6ad97f
+--- /dev/null
++++ b/infra/lib/utils/team-context-env.ts
+@@ -0,0 +1,20 @@
++// Team Context: the account and region a gateway must share with a stack.
++import * as cdk from "aws-cdk-lib";
++import { IConstruct } from "constructs";
++
++/**
++ * COA stacks are usually environment-agnostic, so their region and account are
++ * deploy-time tokens that can never equal a gateway ARN's literal fields. Use
++ * the stack's values when they are known, else the account and region the CDK
++ * CLI is deploying to (CDK_DEFAULT_ACCOUNT / CDK_DEFAULT_REGION). Fail closed
++ * when neither is available.
++ */
++export function teamContextEnvironment(scope: IConstruct): { region: string; account: string } {
++  const stack = cdk.Stack.of(scope);
++  const region = cdk.Token.isUnresolved(stack.region) ? process.env.CDK_DEFAULT_REGION : stack.region;
++  const account = cdk.Token.isUnresolved(stack.account) ? process.env.CDK_DEFAULT_ACCOUNT : stack.account;
++  if (!region || !account) {
++    throw new Error("Team Context gateway checks need the target account and region (CDK_DEFAULT_ACCOUNT and CDK_DEFAULT_REGION)");
++  }
++  return { region, account };
++}
+diff --git a/infra/test/services/serve-stack.test.ts b/infra/test/services/serve-stack.test.ts
+index b346072..d39de6c 100644
 --- a/infra/test/services/serve-stack.test.ts
 +++ b/infra/test/services/serve-stack.test.ts
-@@ -27,6 +27,8 @@
+@@ -27,19 +27,20 @@ jest.mock("../../lib/utils/python-bundling", () => ({
  const BASE_CONTEXT = {
    resource_prefix: DEFAULT_RESOURCE_PREFIX,
    env: DEFAULT_ENV,
@@ -36,12 +76,35 @@
    context_manager_image_uri:
      "123456789012.dkr.ecr.us-east-1.amazonaws.com/coa-dev:latest",
    "aws:cdk:bundling-stacks": [],
-@@ -66,7 +68,33 @@
--
-+
+ };
+ 
+-function createStack(contextOverrides: Record<string, unknown> = {}): Template {
++function createStack(contextOverrides: Record<string, unknown> = {}, withEnv = true): Template {
++  const env = withEnv ? { account: "123456789012", region: "us-east-1" } : undefined;
+   const app = new cdk.App({
+     context: { ...BASE_CONTEXT, ...contextOverrides },
+   });
+ 
+-  const depStack = new cdk.Stack(app, "DepStack", {
+-    env: { account: "123456789012", region: "us-east-1" },
+-  });
++  const depStack = new cdk.Stack(app, "DepStack", { env });
+   const vpc = new ec2.Vpc(depStack, "Vpc", { maxAzs: 2 });
+   const aossSg = new ec2.SecurityGroup(depStack, "AossSG", { vpc });
+   const neptuneSg = new ec2.SecurityGroup(depStack, "NeptuneSG", { vpc });
+@@ -50,7 +51,7 @@ function createStack(contextOverrides: Record<string, unknown> = {}): Template {
+     });
+ 
+   const stack = new ServeStack(app, "TestServe", {
+-    env: { account: "123456789012", region: "us-east-1" },
++    env,
+     vpc,
+     aossSecurityGroup: aossSg,
+     neptuneSecurityGroup: neptuneSg,
+@@ -67,6 +68,64 @@ function createStack(contextOverrides: Record<string, unknown> = {}): Template {
    return Template.fromStack(stack);
  }
-+
+ 
 +describe("ServeStack - gateway-only runtime", () => {
 +  it("restricts the runtime to the configured gateway", () => {
 +    createStack().hasResourceProperties("AWS::BedrockAgentCore::Runtime", {
@@ -54,7 +117,38 @@
 +      },
 +    });
 +  });
--
++
++  describe("environment-agnostic stack", () => {
++    const saved = { account: process.env.CDK_DEFAULT_ACCOUNT, region: process.env.CDK_DEFAULT_REGION };
++    afterEach(() => {
++      for (const [key, value] of [["CDK_DEFAULT_ACCOUNT", saved.account], ["CDK_DEFAULT_REGION", saved.region]] as const) {
++        if (value === undefined) delete process.env[key];
++        else process.env[key] = value;
++      }
++    });
++    function agnostic(account?: string, region?: string): () => Template {
++      if (account === undefined) delete process.env.CDK_DEFAULT_ACCOUNT;
++      else process.env.CDK_DEFAULT_ACCOUNT = account;
++      if (region === undefined) delete process.env.CDK_DEFAULT_REGION;
++      else process.env.CDK_DEFAULT_REGION = region;
++      return () => createStack({}, false);
++    }
++
++    it("checks the gateway against the account and region the CLI deploys to", () => {
++      expect(agnostic("123456789012", "us-east-1")).not.toThrow();
++    });
++
++    it.each([
++      ["999999999999", "us-east-1"],
++      ["123456789012", "us-west-2"],
++    ])("rejects a gateway outside the target account %s / region %s", (account, region) => {
++      expect(agnostic(account, region)).toThrow("team_context_gateway_arn must identify a gateway in this account and region");
++    });
++
++    it("fails closed when the target account and region are unknown", () => {
++      expect(agnostic(undefined, undefined)).toThrow("CDK_DEFAULT_ACCOUNT and CDK_DEFAULT_REGION");
++    });
++  });
 +
 +  it.each([
 +    undefined,

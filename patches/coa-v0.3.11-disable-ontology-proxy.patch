@@ -1,6 +1,8 @@
+diff --git a/infra/lib/stacks/services/ontology-stack.ts b/infra/lib/stacks/services/ontology-stack.ts
+index 91e4b1f..65ce0eb 100644
 --- a/infra/lib/stacks/services/ontology-stack.ts
 +++ b/infra/lib/stacks/services/ontology-stack.ts
-@@ -20,18 +20,16 @@
+@@ -20,18 +20,16 @@ import { Construct } from "constructs";
  
  import { SCLStack } from "../../constructs/scl-stack";
  import { SclMonitoring } from "../../constructs";
@@ -20,7 +22,7 @@
  import { grantGuardDutyAgentPull } from "../../utils/guardduty-agent";
  import { NetworkStack } from "../foundation/network-stack";
  import {
-@@ -1072,67 +1070,16 @@
+@@ -1072,67 +1070,16 @@ export class OntologyStack extends SCLStack {
        stringValue: this.table.tableName,
      });
  
@@ -94,6 +96,8 @@
  
      new ssm.StringParameter(this, "SsmOntologyApiFnArn", {
        parameterName: `${ssmPrefix}/ontology-engine/api-fn-arn`,
+diff --git a/infra/test/services/ontology-stack.test.ts b/infra/test/services/ontology-stack.test.ts
+index 66c6041..19574ce 100644
 --- a/infra/test/services/ontology-stack.test.ts
 +++ b/infra/test/services/ontology-stack.test.ts
 @@ -3,9 +3,9 @@
@@ -107,7 +111,7 @@
  import { OntologyStack } from "../../lib/stacks/services/ontology-stack";
  import { NetworkStack } from "../../lib/stacks/foundation/network-stack";
  import { DEFAULT_RESOURCE_PREFIX, DEFAULT_ENV } from "../../lib/constants";
-@@ -308,10 +308,6 @@
+@@ -308,10 +308,6 @@ describe("OntologyStack", () => {
      expectAossGrantsCoveredByDataPolicies(template);
    });
  
@@ -118,12 +122,10 @@
    test("creates DynamoDB table with PK/SK", () => {
      template.hasResourceProperties("AWS::DynamoDB::Table", {
        TableName: `${PREFIX}-ontology-engine`,
-@@ -416,19 +412,6 @@
-         ]),
-       }),
+@@ -418,19 +414,6 @@ describe("OntologyStack", () => {
      });
--  });
--
+   });
+ 
 -  test("api proxy DescribeTable is scoped to the sources table, not *", () => {
 -    const statements = Object.values(
 -      template.findResources("AWS::IAM::Policy"),
@@ -135,10 +137,12 @@
 -    expect(describe[0].Sid).toBe("HealthCheckDescribeSourcesTable");
 -    expect(describe[0].Resource).not.toBe("*");
 -    expect(JSON.stringify(describe[0].Resource)).toContain(":table/");
-   });
- 
+-  });
+-
    test("task role has Bedrock access", () => {
-@@ -769,3 +752,41 @@
+     template.hasResourceProperties("AWS::IAM::Policy", {
+       PolicyDocument: Match.objectLike({
+@@ -769,3 +752,41 @@ describe("OntologyStack with a long resource_prefix", () => {
      );
    });
  });

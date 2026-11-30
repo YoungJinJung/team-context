@@ -1,3 +1,5 @@
+diff --git a/infra/lib/stacks/services/data-layer-stack.ts b/infra/lib/stacks/services/data-layer-stack.ts
+index e1acd56..a8ae82c 100644
 --- a/infra/lib/stacks/services/data-layer-stack.ts
 +++ b/infra/lib/stacks/services/data-layer-stack.ts
 @@ -7,7 +7,6 @@
@@ -8,8 +10,8 @@
  import * as lambda from "aws-cdk-lib/aws-lambda";
  import * as ssm from "aws-cdk-lib/aws-ssm";
  import { Construct } from "constructs";
-@@ -53,15 +52,6 @@
-       throw new Error("Invalid Context Manager gateway configuration");
+@@ -57,15 +56,6 @@ export class DataLayerStack extends SCLStack {
+       }
      }
  
 -    // Ontology-engine api-proxy Lambda ARN — data-layer's DescribeSchema
@@ -24,7 +26,7 @@
      // ── Lambda code bundle ─────────────────────────────────────────
      // The handler imports from ``coa_common`` (constants + smithy_shapes).
      // Importing any ``coa_common`` submodule runs its package ``__init__``,
-@@ -88,23 +78,12 @@
+@@ -92,23 +82,12 @@ export class DataLayerStack extends SCLStack {
          CM_GATEWAY_ARN: gatewayArn,
          CM_GATEWAY_TARGET: gatewayTarget,
          CM_GATEWAY_ACCOUNT: account,
@@ -48,17 +50,19 @@
      // ── Publish Lambda ARN to SSM ──────────────────────────────────
      new ssm.StringParameter(this, "SsmDataLayerApiFnArn", {
        parameterName: `${ssmPrefix}/data-layer/api-fn-arn`,
+diff --git a/infra/lib/stacks/services/mcp-stack.ts b/infra/lib/stacks/services/mcp-stack.ts
+index ea42516..1d85731 100644
 --- a/infra/lib/stacks/services/mcp-stack.ts
 +++ b/infra/lib/stacks/services/mcp-stack.ts
-@@ -20,7 +20,6 @@
- import { parseEcrImageUri } from "../../utils/ecr-utils";
+@@ -21,7 +21,6 @@ import { parseEcrImageUri } from "../../utils/ecr-utils";
+ import { teamContextEnvironment } from "../../utils/team-context-env";
  import { Paths } from "../../paths";
  import { METRIC_API_FUNCTION_NAME } from "./metric-service-stack";
 -import { ONTOLOGY_API_PROXY_FUNCTION_NAME } from "./ontology-stack";
  import { SCLStack } from "../../constructs";
  
  export interface McpStackProps extends cdk.StackProps {
-@@ -37,7 +36,7 @@
+@@ -38,7 +37,7 @@ export interface McpStackProps extends cdk.StackProps {
  /**
   * MCP Server: thin protocol adapter on AgentCore Runtime.
   *
@@ -67,7 +71,7 @@
   * - Execution tools (query, translate, rag, graph) forward to Context Manager
   *   through an AgentCore Gateway target (HTTP POST with JWT forwarding)
   */
-@@ -94,11 +93,8 @@
+@@ -98,10 +97,7 @@ export class McpStack extends SCLStack {
        this,
        METRIC_API_FUNCTION_NAME,
      );
@@ -75,12 +79,11 @@
 -      this,
 -      ONTOLOGY_API_PROXY_FUNCTION_NAME,
 -    );
- 
 +
+ 
      // ── Security Group (minimal: HTTPS only) ──────────────────────────
      const mcpSg = new ec2.SecurityGroup(this, "McpSG", {
-       vpc: props.vpc,
-@@ -191,9 +187,8 @@
+@@ -195,9 +191,8 @@ export class McpStack extends SCLStack {
          CM_GATEWAY_ARN: gatewayArn,
          CM_GATEWAY_TARGET: gatewayTarget,
          CM_GATEWAY_ACCOUNT: account,
@@ -91,7 +94,7 @@
          // Override entrypoint to run MCP server instead of Context Manager
          SCL_MCP_MODE: "true",
          // The default, stated so the template shows it. "false" is a local-dev
-@@ -241,11 +236,11 @@
+@@ -245,11 +240,11 @@ export class McpStack extends SCLStack {
        }),
      );
  
@@ -105,9 +108,11 @@
        }),
      );
  
+diff --git a/infra/test/services/data-layer-stack.test.ts b/infra/test/services/data-layer-stack.test.ts
+index 3d489a1..e59c26b 100644
 --- a/infra/test/services/data-layer-stack.test.ts
 +++ b/infra/test/services/data-layer-stack.test.ts
-@@ -28,14 +28,6 @@
+@@ -28,14 +28,6 @@ const TEST_CONTEXT = {
    "aws:cdk:bundling-stacks": [],
  };
  
@@ -122,7 +127,7 @@
  describe("DataLayerStack", () => {
    let template: Template;
  
-@@ -77,36 +69,19 @@
+@@ -77,36 +69,19 @@ describe("DataLayerStack", () => {
      }
    });
  
@@ -170,9 +175,11 @@
    });
  
    it("publishes the API Lambda ARN via SSM for the ApiStack to import", () => {
+diff --git a/infra/test/services/mcp-stack.test.ts b/infra/test/services/mcp-stack.test.ts
+index 31add4f..091efbc 100644
 --- a/infra/test/services/mcp-stack.test.ts
 +++ b/infra/test/services/mcp-stack.test.ts
-@@ -346,11 +346,25 @@
+@@ -346,11 +346,25 @@ describe("McpStack", () => {
      const runtime = JSON.stringify(
        template.findResources("AWS::BedrockAgentCore::Runtime"),
      );
@@ -199,9 +206,11 @@
      // The partition comes from the stack, so GovCloud/China ARNs stay valid.
      expect(runtime).toContain("AWS::Partition");
      const params = JSON.stringify(template.toJSON().Parameters ?? {});
+diff --git a/packages/data-layer/src/coa_data_layer/handler.py b/packages/data-layer/src/coa_data_layer/handler.py
+index 9d0fe1d..08459be 100644
 --- a/packages/data-layer/src/coa_data_layer/handler.py
 +++ b/packages/data-layer/src/coa_data_layer/handler.py
-@@ -29,11 +29,7 @@
+@@ -29,11 +29,7 @@ from typing import Any, TypeGuard
  from urllib import request as urllib_request
  from urllib.error import HTTPError, URLError
  
@@ -213,7 +222,7 @@
      QUERY_STRATEGIES,
      validate_namespace_id,
      validate_query_text,
-@@ -69,28 +65,10 @@
+@@ -69,28 +65,10 @@ class _NoRedirect(urllib_request.HTTPRedirectHandler):
      def redirect_request(self, req, fp, code, msg, headers, newurl):
          return None
  
@@ -226,7 +235,7 @@
  INVOKE_URL = _gateway_url(
      os.environ["CM_GATEWAY_ARN"], os.environ["CM_GATEWAY_TARGET"], os.environ["CM_GATEWAY_ACCOUNT"], REGION
  )
--
+ 
 -# Lambda client for the ontology-api-proxy invocation. Created lazily so that
 -# the handler still loads in test environments that don't stub boto3.
 -_lambda_client = None
@@ -237,17 +246,15 @@
 -    if _lambda_client is None:
 -        _lambda_client = boto3.client("lambda", region_name=REGION)
 -    return _lambda_client
- 
+-
 -
  _ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "")
  
  CORS_HEADERS = {
-@@ -438,32 +416,6 @@
-         if relationship_filter:
-             options["relationshipFilter"] = relationship_filter
+@@ -440,32 +418,6 @@ def _parse_graph_traverse_options(body: dict) -> dict[str, Any]:
      return options
--
--
+ 
+ 
 -def _parse_describe_schema_query(query: dict) -> dict[str, str]:
 -    """Validate the ``DescribeSchema`` query string and return it in canonical form.
 -
@@ -272,10 +279,12 @@
 -            )
 -        )
 -    return forwarded
- 
- 
+-
+-
  def _handle_query(namespace: str, event: dict) -> dict:
-@@ -597,86 +549,10 @@
+     body = _parse_body(event) or {}
+     try:
+@@ -597,84 +549,8 @@ def _handle_graph_traverse(namespace: str, event: dict) -> dict:
  
  
  def _handle_describe_schema(namespace: str, event: dict) -> dict:
@@ -295,9 +304,7 @@
 -        forwarded_query = _parse_describe_schema_query(query)
 -    except contract.ContractViolation as exc:
 -        return _error_response(400, str(exc))
-+    """Deny schema discovery until source-level authorization exists."""
-+    return _error_response(403, "Schema discovery is disabled")
- 
+-
 -    proxy_event = {
 -        "httpMethod": "GET",
 -        "resource": DESCRIBE_SCHEMA_RESOURCE,
@@ -309,7 +316,7 @@
 -        "isBase64Encoded": False,
 -        "requestContext": {"stage": "data-layer"},
 -    }
- 
+-
 -    # Map invoke failures to a 502 naming the schema backend, not the Context Manager.
 -    try:
 -        response = _get_lambda_client().invoke(
@@ -359,14 +366,16 @@
 -            "ontologyVersion": body.get("ontologyVersion") if isinstance(body, dict) else None,
 -        },
 -    )
--
--
++    """Deny schema discovery until source-level authorization exists."""
++    return _error_response(403, "Schema discovery is disabled")
+ 
+ 
  # Error types the Context Manager itself emits (``coa_serve.exceptions`` plus the
- # entrypoint's own validation/internal errors). An HTTP error body carrying one of
- # these is our service's structured, client-safe error; anything else came from
+diff --git a/packages/data-layer/tests/unit/test_api_contract_conformance.py b/packages/data-layer/tests/unit/test_api_contract_conformance.py
+index f874570..bc1f5d7 100644
 --- a/packages/data-layer/tests/unit/test_api_contract_conformance.py
 +++ b/packages/data-layer/tests/unit/test_api_contract_conformance.py
-@@ -52,13 +52,14 @@
+@@ -52,13 +52,14 @@ _OPENAPI = (
      Path(__file__).resolve().parents[4] / "smithy-generated" / "openapi" / "openapi" / "DataLayerService.openapi.json"
  )
  
@@ -383,7 +392,7 @@
  
  # The variable names the handlers bind the parsed request body / query string to.
  _BODY_NAMES = {"body"}
-@@ -208,10 +209,18 @@
+@@ -208,10 +209,18 @@ def test_every_declared_input_member_is_read(operation):
  
  def test_every_operation_is_checked():
      """A new DataLayerService operation must be added to the check, not missed by it."""
@@ -403,14 +412,14 @@
  def test_scanner_detects_reads_and_follows_helpers():
      """Negative control: the scanner sees reads made inside a called helper.
  
+diff --git a/packages/data-layer/tests/unit/test_contract_bounds.py b/packages/data-layer/tests/unit/test_contract_bounds.py
+index f8eecb9..e3613b7 100644
 --- a/packages/data-layer/tests/unit/test_contract_bounds.py
 +++ b/packages/data-layer/tests/unit/test_contract_bounds.py
-@@ -555,43 +555,13 @@
-     result, invoke = _post(_GRAPH_TRAVERSE, {"startUri": _URI, "relationshipFilter": []})
-     assert result["statusCode"] == 200
+@@ -557,41 +557,11 @@ def test_graph_traverse_empty_relationship_filter_is_not_forwarded():
      assert "relationshipFilter" not in invoke.call_args.args[0]["options"]
--
--
+ 
+ 
 -def _schema(query: dict) -> tuple[dict, MagicMock]:
 -    client = MagicMock()
 -    client.invoke.return_value = {
@@ -439,8 +448,8 @@
 -    assert result["statusCode"] == 400
 -    assert field in json.loads(result["body"])["message"]
 -    client.invoke.assert_not_called()
- 
- 
+-
+-
 -def test_describe_schema_accepts_boundary_values():
 -    result, client = _schema({"maxResults": "1000", "includeProperties": "TRUE"})
 -    assert result["statusCode"] == 200
@@ -454,9 +463,11 @@
  
  
  @pytest.mark.parametrize(
+diff --git a/packages/data-layer/tests/unit/test_handler_validation.py b/packages/data-layer/tests/unit/test_handler_validation.py
+index de7b517..e9e6c34 100644
 --- a/packages/data-layer/tests/unit/test_handler_validation.py
 +++ b/packages/data-layer/tests/unit/test_handler_validation.py
-@@ -681,152 +681,17 @@
+@@ -681,150 +681,15 @@ class TestUpstreamErrorHandling:
  
  @pytest.mark.unit
  class TestDescribeSchema:
@@ -525,12 +536,7 @@
 -        mock_client.invoke.return_value = self._fake_proxy_response(proxy_body, status=404)
 -        with patch.object(handler_module, "_get_lambda_client", return_value=mock_client):
 -            event = _api_event("GET", "/namespaces/{namespaceId}/schema", body=None)
-+    @pytest.mark.parametrize("namespace", ["e1d5ef72-b16c-4e3c-9801-b6f4f397927a", "b2967b7a-8207-4728-b776-2ae543a83657"])
-+    def test_denies_schema_without_invoking_backend(self, namespace):
-+        event = _api_event("GET", "/namespaces/{namespaceId}/schema", body=None)
-+        event["pathParameters"]["namespaceId"] = namespace
-+        with patch("boto3.client") as client:
-             result = handler(event, None)
+-            result = handler(event, None)
 -        assert result["statusCode"] == 404
 -        assert "namespace not found" in result["body"]
 -
@@ -540,10 +546,7 @@
 -            result = handler(event, None)
 -        assert result["statusCode"] == 501
 -        assert "ONTOLOGY_PROXY_LAMBDA_ARN" in result["body"]
-+        assert result["statusCode"] == 403
-+        assert json.loads(result["body"])["message"] == "Schema discovery is disabled"
-+        client.assert_not_called()
- 
+-
 -    def test_response_does_not_leak_extra_fields(self):
 -        """The Smithy output is `classes` + `ontologyVersion` only. A future
 -        backend change must not add fields to the customer response by accident."""
@@ -557,10 +560,15 @@
 -        mock_client.invoke.return_value = self._fake_proxy_response(proxy_body)
 -        with patch.object(handler_module, "_get_lambda_client", return_value=mock_client):
 -            event = _api_event("GET", "/namespaces/{namespaceId}/schema", body=None)
--            result = handler(event, None)
++    @pytest.mark.parametrize("namespace", ["e1d5ef72-b16c-4e3c-9801-b6f4f397927a", "b2967b7a-8207-4728-b776-2ae543a83657"])
++    def test_denies_schema_without_invoking_backend(self, namespace):
++        event = _api_event("GET", "/namespaces/{namespaceId}/schema", body=None)
++        event["pathParameters"]["namespaceId"] = namespace
++        with patch("boto3.client") as client:
+             result = handler(event, None)
 -        body = json.loads(result["body"])
 -        assert set(body.keys()) == {"classes", "ontologyVersion"}
- 
+-
 -    def test_client_error_on_invoke_maps_to_502(self):
 -        """A boto3 ClientError from lambda:Invoke is a 502 naming the schema backend."""
 -        mock_client = MagicMock()
@@ -612,12 +620,13 @@
 -        assert "arn:aws:iam" not in body_text
 -        assert "handler.py" not in body_text
 -        assert "RuntimeError" not in body_text
--
--
++        assert result["statusCode"] == 403
++        assert json.loads(result["body"])["message"] == "Schema discovery is disabled"
++        client.assert_not_called()
+ 
+ 
  @pytest.mark.unit
- class TestQueryLengthBoundReportsItsOwnReason:
-     """An over-long query reports the length bound, not a missing field."""
-@@ -896,13 +761,13 @@
+@@ -896,13 +761,13 @@ class TestQueryLengthBoundReportsItsOwnReason:
  def test_malformed_namespace_id_is_400_before_any_backend_call(namespace, method, resource):
      with (
          patch.object(handler_module, "_invoke_context_manager") as invoke,
@@ -633,9 +642,11 @@
  
  
  @pytest.mark.unit
+diff --git a/packages/mcp-server/src/coa_mcp/server.py b/packages/mcp-server/src/coa_mcp/server.py
+index 0660eab..b2161cb 100644
 --- a/packages/mcp-server/src/coa_mcp/server.py
 +++ b/packages/mcp-server/src/coa_mcp/server.py
-@@ -328,61 +328,8 @@
+@@ -328,61 +328,8 @@ async def describe_schema(
      includeProperties: bool = True,
      classFilter: str | None = None,
  ) -> str:
@@ -699,9 +710,11 @@
  
  
  # A Literal (not ``str``) so FastMCP publishes the accepted values in the tool schema.
+diff --git a/packages/mcp-server/tests/unit/test_server.py b/packages/mcp-server/tests/unit/test_server.py
+index 86d2d51..9a29460 100644
 --- a/packages/mcp-server/tests/unit/test_server.py
 +++ b/packages/mcp-server/tests/unit/test_server.py
-@@ -10,6 +10,7 @@
+@@ -10,6 +10,7 @@ from __future__ import annotations
  
  import json
  import time
@@ -709,11 +722,10 @@
  
  import jwt
  import pytest
-@@ -380,49 +381,14 @@
- 
+@@ -381,48 +382,13 @@ class TestListMetricsTool:
  @pytest.mark.unit
  class TestDescribeSchemaTool:
--    @pytest.mark.asyncio
+     @pytest.mark.asyncio
 -    async def test_returns_serialized_classes(self, monkeypatch, _local_dev):
 -        async def fake_delegate(lc, ns, token, **kwargs):
 -            return {"classes": [{"label": "Order"}], "ontologyVersion": "v2"}
@@ -723,7 +735,7 @@
 -        parsed = json.loads(out)
 -        assert parsed["classes"][0]["label"] == "Order"
 -
-     @pytest.mark.asyncio
+-    @pytest.mark.asyncio
 -    async def test_forwards_class_filter(self, monkeypatch, _local_dev):
 -        """``classFilter`` reaches the discovery helper."""
 -        captured: dict = {}
