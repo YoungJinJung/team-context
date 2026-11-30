@@ -1,6 +1,8 @@
+diff --git a/infra/lib/constructs/public-ui-construct.ts b/infra/lib/constructs/public-ui-construct.ts
+index 241e49f..1bb8922 100644
 --- a/infra/lib/constructs/public-ui-construct.ts
 +++ b/infra/lib/constructs/public-ui-construct.ts
-@@ -25,7 +25,7 @@
+@@ -25,7 +25,7 @@ import { RuntimeConfig, RUNTIME_CONFIG_FILENAME } from "@coa/shared";
   * and OIDC authority. The API URL is usually a cross-stack token at synth; its
   * origin is derived in CloudFormation so it is still allowlisted explicitly.
   * Only when no API endpoint is configured at all do we fall back to a
@@ -9,7 +11,7 @@
   * includes the OIDC authority for silent-token-renew iframes.
   *
   * `style-src` retains `'unsafe-inline'` because Cloudscape/emotion inject
-@@ -60,9 +60,15 @@
+@@ -60,9 +60,15 @@ export function buildContentSecurityPolicy(
    const apiOrigin = originOf(runtimeConfig.apiEndpoint);
    const authOrigin = originOf(runtimeConfig.authority);
  
@@ -28,7 +30,7 @@
      : undefined;
  
    // Cognito user-pool IdP endpoint. The browser OIDC flow always calls this
-@@ -103,7 +109,7 @@
+@@ -103,7 +109,7 @@ export function buildContentSecurityPolicy(
    for (const o of [
      apiOrigin,
      authOrigin,
@@ -37,22 +39,24 @@
      cognitoOrigin,
      cognitoHostedUiOrigin,
      ...s3Origins,
-@@ -113,12 +119,6 @@
-   if (authOrigin) frame.add(authOrigin); // OIDC silent-renew iframe
+@@ -114,12 +120,6 @@ export function buildContentSecurityPolicy(
    if (cognitoOrigin) frame.add(cognitoOrigin); // OIDC iframe against the IdP
    if (cognitoHostedUiOrigin) frame.add(cognitoHostedUiOrigin); // silent-renew iframe
--
+ 
 -  // No API endpoint configured at all → permit scheme-level so the app still
 -  // works. A cross-stack (token) endpoint is resolved above and never lands here.
 -  if (!apiOrigin) {
 -    connect.add("https:");
 -  }
- 
+-
    // `default-src 'none'`: every fetch directive the SPA uses is declared
    // explicitly below, so the fallback only catches types it never loads
+   // (media, manifest, …). `form-action 'none'`: the SPA never performs a
+diff --git a/infra/lib/stacks/foundation/web-stack.ts b/infra/lib/stacks/foundation/web-stack.ts
+index a9fc560..4cc9207 100644
 --- a/infra/lib/stacks/foundation/web-stack.ts
 +++ b/infra/lib/stacks/foundation/web-stack.ts
-@@ -36,7 +36,7 @@
+@@ -36,7 +36,7 @@ export function readRepoVersion(
  /**
   * Assemble the {@link RuntimeConfig} written to `runtime-config.json`. Optional
   * fields are omitted (not emitted as `undefined`) so a missing apiEndpoint,
@@ -61,7 +65,7 @@
   * absent key and an absent value identically. Pure and exported so the
   * include/omit behavior is unit-testable without a synth.
   */
-@@ -46,7 +46,9 @@
+@@ -46,7 +46,9 @@ export function buildRuntimeConfig(args: {
    authority: string;
    clientId: string;
    apiEndpoint?: string;
@@ -72,7 +76,7 @@
    mcpRuntimeArn?: string;
    version?: string;
    graphSourcesEnabled?: boolean;
-@@ -57,7 +59,9 @@
+@@ -57,7 +59,9 @@ export function buildRuntimeConfig(args: {
      authority,
      clientId,
      apiEndpoint,
@@ -83,7 +87,7 @@
      mcpRuntimeArn,
      version,
      graphSourcesEnabled,
-@@ -68,7 +72,9 @@
+@@ -68,7 +72,9 @@ export function buildRuntimeConfig(args: {
      authority,
      clientId,
      ...(apiEndpoint && { apiEndpoint }),
@@ -94,7 +98,7 @@
      ...(mcpRuntimeArn && { mcpRuntimeArn }),
      ...(version && { version }),
      // Written only when on, so an off deployment's runtime-config is unchanged.
-@@ -206,13 +212,32 @@
+@@ -206,13 +212,32 @@ export class WebStack extends SCLStack {
        ? `https://${apiDomainName}`
        : props.apiEndpoint;
  
@@ -128,9 +132,11 @@
        mcpRuntimeArn,
        version: readRepoVersion(),
        graphSourcesEnabled: graphSourcesEnabled(this.node),
+diff --git a/infra/test/constructs/public-ui-csp.test.ts b/infra/test/constructs/public-ui-csp.test.ts
+index cdd2591..a68aaa1 100644
 --- a/infra/test/constructs/public-ui-csp.test.ts
 +++ b/infra/test/constructs/public-ui-csp.test.ts
-@@ -160,11 +160,10 @@
+@@ -160,11 +160,10 @@ describe("buildContentSecurityPolicy", () => {
      expect(csp["connect-src"]).not.toContain("https:");
    });
  
@@ -146,12 +152,10 @@
    });
  
    it("allows the OIDC authority in frame-src for silent renew", () => {
-@@ -175,6 +174,18 @@
-         "https://cognito-idp.us-east-1.amazonaws.com",
-       ]),
+@@ -177,6 +176,18 @@ describe("buildContentSecurityPolicy", () => {
      );
-+  });
-+
+   });
+ 
 +  it("allows only the configured gateway origin for queries", () => {
 +    const csp = parse(buildContentSecurityPolicy({
 +      ...baseConfig,
@@ -162,10 +166,12 @@
 +    expect(csp["connect-src"]).toContain("https://tc-0123456789.gateway.bedrock-agentcore.us-east-1.amazonaws.com");
 +    expect(csp["connect-src"]).not.toContain("https://bedrock-agentcore.us-east-1.amazonaws.com");
 +    expect(csp["connect-src"]).not.toContain("https:");
-   });
- 
++  });
++
    it("returns the caller override verbatim when provided", () => {
-@@ -186,8 +197,7 @@
+     const custom = "default-src 'none'; script-src 'self'";
+     expect(buildContentSecurityPolicy(baseConfig, custom)).toBe(custom);
+@@ -186,8 +197,7 @@ describe("buildContentSecurityPolicy", () => {
      const csp = parse(
        buildContentSecurityPolicy({ ...baseConfig, apiEndpoint: "not a url" }),
      );
@@ -175,14 +181,14 @@
    });
  });
  
+diff --git a/infra/test/foundation/web-stack.test.ts b/infra/test/foundation/web-stack.test.ts
+index 05ba284..765c36e 100644
 --- a/infra/test/foundation/web-stack.test.ts
 +++ b/infra/test/foundation/web-stack.test.ts
-@@ -528,5 +528,47 @@
-     );
- 
+@@ -530,3 +530,45 @@ describe("WebStack (CSP hosted-UI origin)", () => {
      expect(cspOf(template)).toBe(custom);
-+  });
-+});
+   });
+ });
 +
 +
 +describe("WebStack - gateway routing", () => {
@@ -206,7 +212,7 @@
 +    expect(cfg).toMatchObject({ serveGatewayArn: gateway, serveGatewayTarget: "ContextManager", serveGatewayAccount: "123456789012" });
 +    expect(cfg).not.toHaveProperty("serveRuntimeArn");
 +    expect(() => synth()).not.toThrow();
-   });
++  });
 +
 +  test.each([
 +    { team_context_gateway_arn: undefined },
@@ -224,10 +230,12 @@
 +  test("rejects custom CSP for a gateway-enabled runtime", () => {
 +    expect(() => synth({}, "connect-src https:")).toThrow("Invalid Context Manager gateway configuration");
 +  });
- });
++});
+diff --git a/libs/ts-shared/src/types.ts b/libs/ts-shared/src/types.ts
+index ccc1b80..30739d4 100644
 --- a/libs/ts-shared/src/types.ts
 +++ b/libs/ts-shared/src/types.ts
-@@ -20,6 +20,9 @@
+@@ -20,6 +20,9 @@ export interface RuntimeConfig {
    readonly apiEndpoint?: string;
    /** AgentCore Runtime ARN for SSE streaming queries. Frontend constructs the invocations URL. */
    readonly serveRuntimeArn?: string;
@@ -237,9 +245,11 @@
    /** AgentCore Runtime ARN for the MCP Server. Frontend derives the MCP endpoint URL from this + region. */
    readonly mcpRuntimeArn?: string;
    /** Monorepo version (repo-root VERSION file) surfaced in the UI. E.g. "0.2.2". */
+diff --git a/packages/web-app/src/api-hooks/use-playground-stream.ts b/packages/web-app/src/api-hooks/use-playground-stream.ts
+index 43f736c..6f8f996 100644
 --- a/packages/web-app/src/api-hooks/use-playground-stream.ts
 +++ b/packages/web-app/src/api-hooks/use-playground-stream.ts
-@@ -106,6 +106,7 @@
+@@ -106,6 +106,7 @@ export function usePlaygroundStream({
        try {
          const response = await fetch(queryEndpoint, {
            method: "POST",
@@ -247,9 +257,11 @@
            headers: {
              Authorization: `Bearer ${token}`,
              "Content-Type": "application/json",
+diff --git a/packages/web-app/src/components/RuntimeContext/index.tsx b/packages/web-app/src/components/RuntimeContext/index.tsx
+index bf2e0cc..3eab9fe 100644
 --- a/packages/web-app/src/components/RuntimeContext/index.tsx
 +++ b/packages/web-app/src/components/RuntimeContext/index.tsx
-@@ -19,6 +19,9 @@
+@@ -19,6 +19,9 @@ export interface RuntimeContext {
    readonly apiEndpoint?: string;
    /** AgentCore Runtime ARN. Frontend builds the invocations URL from this + region. */
    readonly serveRuntimeArn?: string;
@@ -259,9 +271,26 @@
    /** MCP Server AgentCore Runtime ARN. Frontend builds the MCP endpoint URL from this + region. */
    readonly mcpRuntimeArn?: string;
    /** Monorepo version (from VERSION), rendered as a badge in the UI. */
+diff --git a/packages/web-app/src/i18n/messages.ja.ts b/packages/web-app/src/i18n/messages.ja.ts
+index a0785d2..6d38ee0 100644
+--- a/packages/web-app/src/i18n/messages.ja.ts
++++ b/packages/web-app/src/i18n/messages.ja.ts
+@@ -111,8 +111,8 @@ export const MESSAGES_JA = {
+   "Execution mode": "実行モード",
+   "New chat": "新しいチャット",
+   Rationale: "根拠",
+-  "Query endpoint not configured. Add serveRuntimeArn to runtime-config.json.":
+-    "クエリエンドポイントが設定されていません。runtime-config.json に serveRuntimeArn を追加してください。",
++  "Query gateway is not configured in runtime-config.json.":
++    "クエリゲートウェイが runtime-config.json に設定されていません。",
+   "No namespace selected. Choose one from the top navigation.":
+     "名前空間が選択されていません。上部ナビゲーションから選択してください。",
+   "Previous session history may not have loaded":
+diff --git a/packages/web-app/src/pages/Playground.tsx b/packages/web-app/src/pages/Playground.tsx
+index 564681e..84f6c76 100644
 --- a/packages/web-app/src/pages/Playground.tsx
 +++ b/packages/web-app/src/pages/Playground.tsx
-@@ -236,10 +236,10 @@
+@@ -236,10 +236,10 @@ export const Playground: React.FC = () => {
          {t("Playground")}
        </Header>
  
@@ -274,6 +303,8 @@
            )}
          </StatusIndicator>
        )}
+diff --git a/packages/web-app/src/utils/build-query-endpoint.ts b/packages/web-app/src/utils/build-query-endpoint.ts
+index e5086ec..960b856 100644
 --- a/packages/web-app/src/utils/build-query-endpoint.ts
 +++ b/packages/web-app/src/utils/build-query-endpoint.ts
 @@ -1,19 +1,20 @@
@@ -310,9 +341,11 @@
 +  const suffix = arn[1] === "aws-cn" ? "amazonaws.com.cn" : "amazonaws.com";
 +  return `https://${arn[4]}.gateway.bedrock-agentcore.${ctx.region}.${suffix}/${ctx.serveGatewayTarget}/invocations`;
  }
+diff --git a/packages/web-app/src/utils/invoke-agentcore.ts b/packages/web-app/src/utils/invoke-agentcore.ts
+index 130fb5a..c18a5e9 100644
 --- a/packages/web-app/src/utils/invoke-agentcore.ts
 +++ b/packages/web-app/src/utils/invoke-agentcore.ts
-@@ -64,6 +64,7 @@
+@@ -64,6 +64,7 @@ export async function invokeAgentCore(
      try {
        response = await fetch(queryEndpoint, {
          method: "POST",
@@ -320,9 +353,11 @@
          headers: {
            Authorization: `Bearer ${token}`,
            "Content-Type": "application/json",
+diff --git a/packages/web-app/tests/unit/pages/Playground.test.tsx b/packages/web-app/tests/unit/pages/Playground.test.tsx
+index bf8101d..21da206 100644
 --- a/packages/web-app/tests/unit/pages/Playground.test.tsx
 +++ b/packages/web-app/tests/unit/pages/Playground.test.tsx
-@@ -10,8 +10,10 @@
+@@ -10,8 +10,10 @@ import { Playground } from "../../../src/pages/Playground";
  vi.mock("../../../src/components/RuntimeContext", () => ({
    RuntimeConfigContext: React.createContext({
      region: "us-east-1",
@@ -335,6 +370,9 @@
      oidcConfig: { authority: "https://mock", clientId: "c" },
    }),
  }));
+diff --git a/packages/web-app/tests/unit/utils/build-query-endpoint.test.ts b/packages/web-app/tests/unit/utils/build-query-endpoint.test.ts
+new file mode 100644
+index 0000000..751f746
 --- /dev/null
 +++ b/packages/web-app/tests/unit/utils/build-query-endpoint.test.ts
 @@ -0,0 +1,27 @@
@@ -365,6 +403,9 @@
 +    expect(buildQueryEndpoint(config)).toBeUndefined();
 +  });
 +});
+diff --git a/packages/web-app/tests/unit/utils/gateway-requests.test.tsx b/packages/web-app/tests/unit/utils/gateway-requests.test.tsx
+new file mode 100644
+index 0000000..6a634dd
 --- /dev/null
 +++ b/packages/web-app/tests/unit/utils/gateway-requests.test.tsx
 @@ -0,0 +1,26 @@
