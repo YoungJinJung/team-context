@@ -204,3 +204,13 @@ jobs:
         run: pnpm exec vitest run --coverage
       - name: Test delegated access token mutations
         run: python3 tests/coa_delegated_token_mutations.py coa-upstream
+      - name: Apply COA Cognito access token scope patch
+        run: git -C coa-upstream apply "$GITHUB_WORKSPACE/patches/coa-v0.3.11-cognito-access-token-scope.patch"
+      - name: Test COA Cognito access token scope synthesis
+        working-directory: coa-upstream
+        env:
+          # These tests check CloudFormation properties; skip Lambda asset bundling, which needs a full build.
+          CDK_CONTEXT_JSON: '{"aws:cdk:bundling-stacks": []}'
+        run: pnpm --filter coa-infra exec jest test/foundation/auth-stack.test.ts test/foundation/user-pool-user.test.ts test/foundation/web-stack.test.ts test/services/serve-stack.test.ts test/services/mcp-stack.test.ts --runInBand --coverage=false
+      - name: Test Cognito access token scope mutations
+        run: python3 tests/coa_cognito_scope_mutations.py coa-upstream

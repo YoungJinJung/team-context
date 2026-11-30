@@ -95,11 +95,11 @@ AgentCore의 allowedClients는 `client_id` 클레임만 비교하는데, Entra v
 
 1. 이 저장소: Entra `azp` 허용 목록(D5)과 그 단위 테스트는 구현했다. `CoaIdentity`의 Entra 모드는 `authorized_parties` 없이는 생성되지 않는다. 남은 일은 위 표에서 단위 테스트로 확인할 수 있는 나머지 행이다.
 2. COA 패치(`patches/coa-v0.3.11-delegated-access-token.patch`): 웹과 mcp-proxy의 액세스 토큰 전환, MCP 서버의 대상·클라이언트·범위 검증, 두 런타임 authorizer의 D1 규칙을 구현했다. data-layer는 별도 차단 코드 없이 런타임 authorizer가 ID 토큰을 거절해 실패한다. 이 패치는 Cognito 설정(3단계) 없이 배포하면 로그인이 실패한다.
-3. CDK: Gateway(인바운드 규칙, passthrough)와 Cognito 리소스 서버·범위·트리거.
+3. Cognito(`patches/coa-v0.3.11-cognito-access-token-scope.patch`): 리소스 서버와 범위, 두 앱 클라이언트의 범위 허용, 검증된 email만 액세스 토큰에 넣는 V2 트리거, 웹 클라이언트 15분 수명을 구현했다. web-stack이 클라이언트 설정을 통째로 교체하는 호출도 같은 값을 보내게 고쳤다. MCP 클라이언트는 프록시가 세션 중 갱신하지 않아 24시간 수명을 유지한다. Gateway(인바운드 규칙, passthrough) CDK는 아직 남았다.
 4. [#104](https://github.com/YoungJinJung/team-context/issues/104) 샌드박스에서 거절 표와 갱신·폐기를 실제로 검증. 이 단계 전에는 비공개 데이터를 넣지 않는다.
 
 ## 결정이 필요한 것
 
-- Q1. Cognito 기능 플랜. 액세스 토큰에 email을 넣는 사전 토큰 생성 V2와 resource binding은 Cognito 기능 플랜 요건이 있을 수 있다. 상위 플랜 비용을 받아들일지, 아니면 resource binding 없이 `client_id`와 범위만으로 대상을 구분할지 정해야 한다.
+- Q1(해결). Cognito 기능 플랜. COA 사용자 풀은 이미 Essentials 플랜이라 추가 비용이 없다. AWS 문서상 refresh token 갱신도 원래 `aud`를 유지한다. 또 Essentials에는 토큰 교환(GetDerivedToken)이 있어, D2의 단일 대상 결정을 대상별 토큰으로 바꿀 수 있는지 검토할 여지가 생겼다. 이전 질문: 액세스 토큰에 email을 넣는 사전 토큰 생성 V2와 resource binding은 Cognito 기능 플랜 요건이 있을 수 있다. 상위 플랜 비용을 받아들일지, 아니면 resource binding 없이 `client_id`와 범위만으로 대상을 구분할지 정해야 한다.
 - Q2. data-layer 경로. 비공개 모드에서 data-layer의 Context Manager 전달을 끌지(제안), 아니면 control-plane authorizer가 해당 경로에서 액세스 토큰을 받도록 고칠지 정해야 한다.
 - Q3. IdP 범위. Cognito를 먼저 끝까지 연결할지, Entra도 같은 단계에서 지원할지 정해야 한다.
