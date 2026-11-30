@@ -17,7 +17,7 @@ def _request(token, url):
         return json.load(response)
 
 
-def _get(token, path, project):
+def _get(token, path, *, include_membership=False):
     url = GRAPH + path
     expected_path = urlsplit(url).path
     results, visited = [], set()
@@ -26,7 +26,11 @@ def _get(token, path, project):
         data = _request(token, url)
         if not isinstance(data, dict) or not isinstance(data.get('value'), list):
             raise ValueError('Invalid Graph response')
-        results.extend(map(project, data['value']))
+        for item in data['value']:
+            result = {'id': item['id'], 'name': item['displayName']}
+            if include_membership:
+                result['standard'] = item.get('membershipType') == 'standard'
+            results.append(result)
         if '@odata.nextLink' not in data:
             return results
 
@@ -41,12 +45,8 @@ def _get(token, path, project):
     raise ValueError('Teams preview exceeds 10 pages')
 
 
-def _named(item):
-    return {'id': item['id'], 'name': item['displayName']}
-
-
 def teams(token):
-    return _get(token, 'me/joinedTeams', _named)
+    return _get(token, 'me/joinedTeams')
 
 
 def _team_path(team_id):
@@ -58,12 +58,9 @@ def _team_path(team_id):
     return 'teams/' + team_id + '/channels'
 
 
-def _channel(item):
-    return _named(item) | {'standard': item.get('membershipType') == 'standard'}
-
-
 def channels(token, team_id):
-    return _get(token, _team_path(team_id) + '?$select=id,displayName,membershipType', _channel)
+    path = _team_path(team_id) + '?$select=id,displayName,membershipType'
+    return _get(token, path, include_membership=True)
 
 
 class _MessageText(HTMLParser):
