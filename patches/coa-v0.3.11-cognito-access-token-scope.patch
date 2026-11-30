@@ -1,5 +1,5 @@
 diff --git a/infra/lib/stacks/foundation/idp-authentication-stack.ts b/infra/lib/stacks/foundation/idp-authentication-stack.ts
-index 80e4b86..ba5ce7f 100644
+index 80e4b86..7504fde 100644
 --- a/infra/lib/stacks/foundation/idp-authentication-stack.ts
 +++ b/infra/lib/stacks/foundation/idp-authentication-stack.ts
 @@ -3,10 +3,12 @@
@@ -51,7 +51,17 @@ index 80e4b86..ba5ce7f 100644
      // Hoisted into a named constant because it is also published to SSM below,
      // for the web stack's CSP. Keep it a plain synth-time string (prefix +
      // account, both resolved) so the consumer can interpolate it into an origin.
-@@ -308,6 +339,7 @@ export class IdpAuthenticationStack extends SCLStack {
+@@ -250,6 +281,9 @@ export class IdpAuthenticationStack extends SCLStack {
+       cognitoDomain: {
+         domainPrefix: cognitoDomainPrefix,
+       },
++      // Team Context: resource binding (the access token's `aud`) works only
++      // with managed login, not the classic hosted UI.
++      managedLoginVersion: cognito.ManagedLoginVersion.NEWER_MANAGED_LOGIN,
+     });
+ 
+     const supportedIdPs: cognito.UserPoolClientIdentityProvider[] = [
+@@ -308,6 +342,7 @@ export class IdpAuthenticationStack extends SCLStack {
            cognito.OAuthScope.OPENID,
            cognito.OAuthScope.EMAIL,
            cognito.OAuthScope.PROFILE,
@@ -59,7 +69,7 @@ index 80e4b86..ba5ce7f 100644
          ],
          callbackUrls,
          logoutUrls,
-@@ -315,6 +347,9 @@ export class IdpAuthenticationStack extends SCLStack {
+@@ -315,6 +350,9 @@ export class IdpAuthenticationStack extends SCLStack {
        preventUserExistenceErrors: true,
        refreshTokenValidity:
          props?.refreshTokenValidity ?? cdk.Duration.hours(12),
@@ -69,7 +79,7 @@ index 80e4b86..ba5ce7f 100644
      });
  
      this.clientId = this.userPoolClient.userPoolClientId;
-@@ -336,6 +371,7 @@ export class IdpAuthenticationStack extends SCLStack {
+@@ -336,6 +374,7 @@ export class IdpAuthenticationStack extends SCLStack {
            cognito.OAuthScope.OPENID,
            cognito.OAuthScope.EMAIL,
            cognito.OAuthScope.PROFILE,
@@ -77,6 +87,21 @@ index 80e4b86..ba5ce7f 100644
          ],
          callbackUrls: ["http://localhost:9876/oauth/callback"],
          logoutUrls: ["http://localhost:9876/"],
+@@ -350,6 +389,14 @@ export class IdpAuthenticationStack extends SCLStack {
+     });
+ 
+     this.mcpClientId = this.mcpClient.userPoolClientId;
++    // Managed login needs a branding style for each app client that signs in.
++    for (const [id, client] of [["WebLoginBranding", this.userPoolClient], ["McpLoginBranding", this.mcpClient]] as const) {
++      new cognito.CfnManagedLoginBranding(this, id, {
++        userPoolId: this.userPool.userPoolId,
++        clientId: client.userPoolClientId,
++        useCognitoProvidedValues: true,
++      });
++    }
+     for (const provider of federatedProviders) {
+       // Without this, a first deploy can create a client before its provider
+       // exists and fail with "The provider <name> does not exist".
 diff --git a/infra/lib/stacks/foundation/web-stack.ts b/infra/lib/stacks/foundation/web-stack.ts
 index f2f8d1c..ce3fd8e 100644
 --- a/infra/lib/stacks/foundation/web-stack.ts
@@ -119,7 +144,7 @@ index f9b86d3..eadc5b0 100644
    /** RFC 8707 resource bound into the access token's `aud`. */
    readonly resourceUrl: string;
 diff --git a/infra/test/foundation/auth-stack.test.ts b/infra/test/foundation/auth-stack.test.ts
-index 9e4550a..9054f19 100644
+index 9e4550a..fa97a3c 100644
 --- a/infra/test/foundation/auth-stack.test.ts
 +++ b/infra/test/foundation/auth-stack.test.ts
 @@ -5,12 +5,15 @@ import * as cdk from "aws-cdk-lib";
@@ -147,7 +172,7 @@ index 9e4550a..9054f19 100644
        RefreshTokenValidity: 720,
        TokenValidityUnits: Match.objectLike({ RefreshToken: "minutes" }),
      });
-@@ -471,3 +474,81 @@ describe("IdpAuthenticationStack (hosted-UI domain prefix)", () => {
+@@ -471,3 +474,91 @@ describe("IdpAuthenticationStack (hosted-UI domain prefix)", () => {
      expect(param!.Properties.Value).toEqual(domain.Properties.Domain);
    });
  });
@@ -175,6 +200,16 @@ index 9e4550a..9054f19 100644
 +    for (const client of clients) {
 +      expect(client.Properties.AllowedOAuthScopes).toContainEqual({ "Fn::Join": ["", [{ Ref: server }, "/source.read"]] });
 +    }
++  });
++
++  test("uses managed login, which resource binding requires, with a style for each client", () => {
++    template.hasResourceProperties("AWS::Cognito::UserPoolDomain", { ManagedLoginVersion: 2 });
++    const clients = Object.keys(template.findResources("AWS::Cognito::UserPoolClient"));
++    const branded = Object.values(template.findResources("AWS::Cognito::ManagedLoginBranding")).map((b) => {
++      expect(b.Properties.UseCognitoProvidedValues).toBe(true);
++      return b.Properties.ClientId.Ref;
++    });
++    expect(branded.sort()).toEqual(clients.sort());
 +  });
 +
 +  test("keeps the web client's access tokens short-lived", () => {
