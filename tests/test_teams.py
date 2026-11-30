@@ -103,3 +103,49 @@ def test_provider_sessions_use_provider_refresh_and_isolated_references():
 
 def test_teams_asks_for_only_preview_permissions():
     assert teams.SCOPES.split() == ['offline_access', 'https://graph.microsoft.com/Team.ReadBasic.All', 'https://graph.microsoft.com/Channel.ReadBasic.All']
+
+
+@pytest.mark.parametrize('team_id', [None, '01234567-89ab-cdef-0123-456789abcdef'])
+def test_graph_preview_follows_continuation_with_original_query_and_token(team_id):
+    endpoint = 'me/joinedTeams' if team_id is None else f'teams/{team_id}/channels'
+    next_url = f'https://graph.microsoft.com/v1.0/{endpoint}?$skiptoken=a%2Bb&$select=id,displayName'
+    pages = [
+        {'value': [{'id': 'first', 'displayName': 'First'}], '@odata.nextLink': next_url},
+        {'value': [{'id': 'second', 'displayName': 'Second'}]},
+    ]
+    with patch('auth.teams_preview.open_url', side_effect=[Response(json.dumps(page).encode()) for page in pages]) as send:
+        result = teams_preview.teams('token') if team_id is None else teams_preview.channels('token', team_id)
+    assert result == [{'id': 'first', 'name': 'First'}, {'id': 'second', 'name': 'Second'}]
+    request = send.call_args.args[0]
+    assert request.full_url == next_url
+    assert request.get_header('Authorization') == 'Bearer token'
+
+
+@pytest.mark.parametrize('target', [
+    'http://graph.microsoft.com/v1.0/me/joinedTeams',
+    'https://example.invalid/v1.0/me/joinedTeams',
+    'https://graph.microsoft.com/v1.0/me/messages',
+    'https://graph.microsoft.com/v1.0/me/joinedTeams?#fragment',
+    'https://graph.microsoft.com/v1.0/me/joinedTeams?bad=\nvalue',
+    'https://graph.microsoft.com/v1.0/me/joinedTeams',
+    123,
+])
+def test_graph_preview_rejects_invalid_or_repeated_continuation(target):
+    body = json.dumps({'value': [], '@odata.nextLink': target}).encode()
+    with patch('auth.teams_preview.open_url', return_value=Response(body)) as send:
+        with pytest.raises(ValueError, match='Graph continuation URL'):
+            teams_preview.teams('token')
+    assert send.call_count == 1
+
+
+def test_graph_preview_fails_when_tenth_page_has_continuation():
+    pages = [
+        Response(json.dumps({
+            'value': [], '@odata.nextLink': f'https://graph.microsoft.com/v1.0/me/joinedTeams?$skip={page}',
+        }).encode())
+        for page in range(1, 11)
+    ]
+    with patch('auth.teams_preview.open_url', side_effect=pages) as send:
+        with pytest.raises(ValueError, match='exceeds 10 pages'):
+            teams_preview.teams('token')
+    assert send.call_count == 10

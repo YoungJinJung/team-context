@@ -23,7 +23,7 @@ An experimental [COA runtime gateway restriction patch](docs/coa-runtime-lockdow
 | GitHub.com | Collect and search public pull requests. Use a GitHub App to collect private PRs and recheck the requester’s access and original content when searching. | Collect source files; automatically synchronize deletions and permission changes. |
 | GitLab.com | Collect and search public merge requests. Use OAuth to collect private merge requests and recheck the requester's access and the original content when searching. | Collect source files; automatically synchronize deletions and permission changes. |
 | Linear | Connect with OAuth and preview teams and issues. | Store or synchronize issues. |
-| Microsoft Teams | Connect with Microsoft Entra OAuth and preview the first page of teams and channels. | Collect chat or channel messages. |
+| Microsoft Teams | Connect with Microsoft Entra OAuth and preview teams and channels (up to 10 pages per request). | Collect chat or channel messages. |
 | Jira and Confluence | Connect with Atlassian OAuth and preview accessible sites and granted product scopes. | Collect or synchronize tickets and documents. |
 | GitHub Enterprise and self-hosted GitLab | Planned. | Trusted host configuration and connector support. |
 
