@@ -74,7 +74,7 @@ def test_reject_team_path_injection(team):
 @pytest.mark.parametrize('payload', [[], {}, {'value': None}, {'value': {}}])
 def test_reject_invalid_graph_response(payload):
     with patch('auth.teams_preview.open_url', return_value=Response(json.dumps(payload).encode())):
-        with pytest.raises(ValueError, match='Invalid Graph response'): teams_preview.teams('token')
+        with pytest.raises(ValueError, match='^Invalid Graph response$'): teams_preview.teams('token')
 
 
 def test_provider_sessions_use_provider_refresh_and_isolated_references():
@@ -108,7 +108,7 @@ def test_teams_asks_for_only_preview_permissions():
 @pytest.mark.parametrize('team_id', [None, '01234567-89ab-cdef-0123-456789abcdef'])
 def test_graph_preview_follows_continuation_with_original_query_and_token(team_id):
     endpoint = 'me/joinedTeams' if team_id is None else f'teams/{team_id}/channels'
-    next_url = f'https://graph.microsoft.com/v1.0/{endpoint}?$skiptoken=a%2Bb&$select=id,displayName'
+    next_url = f'https://graph.microsoft.com/v1.0/{endpoint}?$skiptoken=a%2Bb!&$select=id,displayName'
     pages = [
         {'value': [{'id': 'first', 'displayName': 'First'}], '@odata.nextLink': next_url},
         {'value': [{'id': 'second', 'displayName': 'Second'}]},
@@ -127,15 +127,25 @@ def test_graph_preview_follows_continuation_with_original_query_and_token(team_i
     'https://graph.microsoft.com/v1.0/me/messages',
     'https://graph.microsoft.com/v1.0/me/joinedTeams?#fragment',
     'https://graph.microsoft.com/v1.0/me/joinedTeams?bad=\nvalue',
-    'https://graph.microsoft.com/v1.0/me/joinedTeams',
+    'https://graph.microsoft.com/v1.0/me/joinedTeams?bad= value',
+    'https://graph.microsoft.com/v1.0/me/joinedTeams?bad=\x7fvalue',
     123,
 ])
-def test_graph_preview_rejects_invalid_or_repeated_continuation(target):
+def test_graph_preview_rejects_invalid_continuation(target):
     body = json.dumps({'value': [], '@odata.nextLink': target}).encode()
     with patch('auth.teams_preview.open_url', return_value=Response(body)) as send:
-        with pytest.raises(ValueError, match='Graph continuation URL'):
+        with pytest.raises(ValueError, match='^Invalid Graph continuation URL$'):
             teams_preview.teams('token')
     assert send.call_count == 1
+
+
+def test_graph_preview_rejects_repeated_continuation():
+    url = 'https://graph.microsoft.com/v1.0/me/joinedTeams'
+    body = json.dumps({'value': [], '@odata.nextLink': url}).encode()
+    with patch('auth.teams_preview.open_url', return_value=Response(body)) as send:
+        with pytest.raises(ValueError, match='^Repeated Graph continuation URL$'):
+            teams_preview.teams('token')
+    send.assert_called_once()
 
 
 def test_graph_preview_fails_when_tenth_page_has_continuation():
@@ -146,6 +156,6 @@ def test_graph_preview_fails_when_tenth_page_has_continuation():
         for page in range(1, 11)
     ]
     with patch('auth.teams_preview.open_url', side_effect=pages) as send:
-        with pytest.raises(ValueError, match='exceeds 10 pages'):
+        with pytest.raises(ValueError, match='^Teams preview exceeds 10 pages$'):
             teams_preview.teams('token')
     assert send.call_count == 10
