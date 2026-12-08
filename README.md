@@ -126,6 +126,14 @@ uv run --no-sync python -m scripts.private_snapshots prune --provider github --o
 
 Pruning applies the local age threshold regardless of current provider access. It does not run on a schedule. Public-source deletion preserves records whose visibility is private or unknown.
 
+### Export to COA
+
+For the COA private-source gate, an operator exports one private snapshot to the COA document source bucket. Each pull or merge request becomes `team-context/v1/{provider}/{scope_id}/{number}/{digest}.md`, where `digest` is the SHA-256 of the normalized record. A changed item is written under its new digest before the old document is deleted, and items gone from the snapshot are deleted. Run a COA document source sync afterwards so the index follows. Removing a snapshot does not remove its documents; export an empty snapshot first or delete the prefix.
+
+```sh
+uv run --no-sync python -m auth.coa_export github 123 my-coa-document-bucket
+```
+
 ## Development and testing
 
 See the [local development guide](docs/development.md) and [connector guide](docs/connectors.md) for setup, source contracts, and security considerations. The guides and architecture notes are currently in Korean.
