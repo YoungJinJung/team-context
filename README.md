@@ -128,7 +128,7 @@ Pruning applies the local age threshold regardless of current provider access. I
 
 ### Export to COA
 
-For the COA private-source gate, an operator exports one private snapshot to the COA document source bucket. Each pull or merge request becomes `team-context/v1/{provider}/{scope_id}/{number}/{digest}.md`, where `digest` is the SHA-256 of the normalized record. A changed item is written under its new digest before the old document is deleted, and items gone from the snapshot are deleted. Run a COA document source sync afterwards so the index follows. Removing a snapshot does not remove its documents; export an empty snapshot first or delete the prefix.
+For the COA private-source gate, an operator exports one private snapshot to the COA document source bucket. Each pull or merge request becomes `team-context/v1/{provider}/{scope_id}/{number}/{digest}.md`, where `digest` is the SHA-256 of the normalized record. A changed item is written under its new digest before the old document is deleted, and items gone from the snapshot are deleted. The snapshot is read from the team-context store and the documents are written with the standard AWS credentials, so run it with credentials for the COA account. COA ingests a document source only when the source is created, so rescan the source afterwards so the index follows. Removing a snapshot does not remove its documents; export an empty snapshot first or delete the prefix.
 
 ```sh
 uv run --no-sync python -m auth.coa_export github 123 my-coa-document-bucket

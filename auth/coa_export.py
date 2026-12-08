@@ -10,6 +10,8 @@ import argparse
 import json
 import re
 
+import boto3
+
 from auth.source_provenance import content_digest
 from storage import clients
 
@@ -47,13 +49,17 @@ def _document(record):
     return f"# {record['title']}\n\n{record['url']}\n\nUpdated: {record['updated_at']}\n\n{record['body']}\n".encode()
 
 
-def export(provider, scope_id, bucket):
-    """Make the bucket's documents for one repository or project match its snapshot."""
+def export(provider, scope_id, bucket, documents=None):
+    """Make the bucket's documents for one repository or project match its snapshot.
+
+    The snapshot is read from the team-context store; the documents go to the COA
+    bucket through ``documents``, by default S3 from the standard AWS credentials.
+    """
     if provider not in FIELDS or not _id(scope_id) or not isinstance(bucket, str) or not BUCKET.fullmatch(bucket) or '..' in bucket:
         raise ValueError('Invalid export target')
     wanted = _records(provider, scope_id)
     prefix = f'team-context/v1/{provider}/{scope_id}/'
-    s3, _ = clients()
+    s3 = documents or boto3.client('s3')
     existing = {item['Key'] for page in s3.get_paginator('list_objects_v2').paginate(Bucket=bucket, Prefix=prefix) for item in page.get('Contents', [])}
     written = 0
     for key, record in wanted.items():
