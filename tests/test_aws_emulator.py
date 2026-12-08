@@ -655,3 +655,39 @@ def test_private_snapshot_prune_in_isolated_bucket(monkeypatch, capsys):
         for key in keys:
             s3.delete_object(Bucket=bucket, Key=key)
         s3.delete_bucket(Bucket=bucket)
+
+
+def test_coa_export_rewrites_changed_pull_request_and_deletes_old_document():
+    from botocore.exceptions import ClientError
+    from auth import coa_export
+    from auth.source_provenance import content_digest
+    initialize()
+    s3, _ = clients()
+    bucket, scope_id = 'team-context-coa-integration', 987654321
+    try:
+        s3.head_bucket(Bucket=bucket)
+    except ClientError:
+        s3.create_bucket(Bucket=bucket)
+    first = {'number': 5, 'repository_id': scope_id, 'title': 'First', 'url': 'https://github.com/o/r/pull/5', 'updated_at': '2026-12-01T00:00:00Z', 'body': 'Body'}
+    changed = {**first, 'title': 'Changed', 'updated_at': '2026-12-02T00:00:00Z'}
+    snapshot = f'private/github/{scope_id}.json'
+    prefix = f'team-context/v1/github/{scope_id}/'
+
+    def keys():
+        return sorted(item['Key'] for item in s3.list_objects_v2(Bucket=bucket, Prefix=prefix).get('Contents', []))
+
+    try:
+        for record, expected in ((first, {'written': 1, 'deleted': 0, 'documents': 1}), (first, {'written': 0, 'deleted': 0, 'documents': 1}), (changed, {'written': 1, 'deleted': 1, 'documents': 1})):
+            s3.put_object(Bucket='team-context-records', Key=snapshot, Body=json.dumps({'visibility': 'private', 'repository_id': scope_id, 'records': [record]}).encode())
+            assert coa_export.export('github', scope_id, bucket) == expected
+            assert keys() == [f'{prefix}5/{content_digest(record)}.md']
+        body = s3.get_object(Bucket=bucket, Key=keys()[0])['Body'].read().decode()
+        assert body.startswith('# Changed\n\nhttps://github.com/o/r/pull/5\n')
+        s3.put_object(Bucket='team-context-records', Key=snapshot, Body=json.dumps({'visibility': 'private', 'repository_id': scope_id, 'records': []}).encode())
+        assert coa_export.export('github', scope_id, bucket) == {'written': 0, 'deleted': 1, 'documents': 0}
+        assert keys() == []
+    finally:
+        s3.delete_object(Bucket='team-context-records', Key=snapshot)
+        for key in keys():
+            s3.delete_object(Bucket=bucket, Key=key)
+        s3.delete_bucket(Bucket=bucket)
