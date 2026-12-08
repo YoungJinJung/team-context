@@ -32,14 +32,19 @@ COA가 ID 토큰을 고집한 데에도 이유가 있다. Context Manager와 con
 | 런타임에 전달되는 헤더 | 시험용 런타임, 헤더 이름 `X-Amzn-Bedrock-AgentCore-Runtime-Custom-UserToken` | 사용자 정의 헤더의 JWT는 원본 그대로 도착. WAT 헤더는 오지 않고, IAM 런타임은 `Authorization`을 허용 목록에 넣을 수 없음 |
 | 13개 패치 배포 후 런타임 점검 스크립트 | 샌드박스 배포 | 엔드포인트는 `DEFAULT` 하나, JWT 인가 없음, 허용 헤더는 `...-Custom-Team-Context-Token` 하나, 리소스 정책과 역할 신뢰 조건 모두 통과 |
 | 관리자 계정의 직접 `InvokeAgentRuntime` | 샌드박스 배포 | 한정자 없음, `DEFAULT`, 버전 번호 모두 리소스 정책의 명시적 거부 |
-| 웹 Playground 질의 | 샌드박스 배포 | CORS preflight와 Gateway를 통과해 Context Manager가 사용자를 식별하고 단계를 스트리밍. 답변 생성은 계정에 Bedrock 모델 권한이 없어 실패 |
+| 웹 Playground 질의 | 샌드박스 배포 | CORS preflight와 Gateway를 통과해 Context Manager가 사용자를 식별하고 단계를 스트리밍. 답변 모델을 Claude Haiku 4.5로 바꾼 재배포에서 답변 생성까지 성공 |
+| refresh token으로 갱신한 액세스 토큰 | 샌드박스 배포 | 새 토큰에도 리소스 `aud`와 범위가 남고, Gateway와 Context Manager를 통과 |
+| 같은 사용자의 서로 다른 액세스 토큰을 두 헤더에 | 샌드박스 배포 | 두 방향 모두 통과 |
+| refresh token 폐기 | 샌드박스 배포 | 폐기 뒤 갱신은 `invalid_grant`로 실패. 폐기 전에 받은 액세스 토큰은 Gateway와 Context Manager를 계속 통과 |
 | 사용자 정의 헤더 없음, 형식 오류, 서명 변조 | 샌드박스 배포 | Context Manager가 403. 토큰 없는 요청은 Gateway가 401 |
 | 남의 세션 ID로 질의 | 샌드박스 배포 | 서버가 새 세션 ID를 발급 |
 | MCP 도구 호출 | 샌드박스 배포 | 처음에는 VPC 안에서 Gateway 주소가 풀리지 않아 실패. Gateway VPC 엔드포인트를 더한 뒤 mcp-proxy, MCP 런타임, MCP 서버, Gateway를 거쳐 Context Manager가 토큰을 검증하고 Neptune 조회까지 성공 |
 
 처음 설계는 Gateway가 사용자 토큰을 그대로 넘기고 런타임이 Gateway에서 온 요청만 받는 조합(`JWT_PASSTHROUGH`와 `allowedWorkloadConfiguration`)을 전제로 했다. 실제 AWS에서는 이 조합이 transaction token이 없다는 이유로 거절되었고, 문서에는 지원 여부가 나오지 않는다. **그래서 우회 차단은 IAM 리소스 정책으로, 사용자 신원 전달은 사용자 정의 헤더로 나눠 맡긴다.** 이 조합이 동작한다는 것은 시험용 런타임으로 확인했다.
 
-13개 패치를 배포한 뒤 웹의 실제 Gateway 호출이 사용자 정의 헤더를 실어 CORS preflight와 Gateway를 지나 Context Manager에 닿았다. MCP 경로는 VPC 안에서 Gateway 주소가 풀리지 않아 처음에 막혔고, Gateway 전용 VPC 엔드포인트를 더한 뒤 끝까지 통과했다(#134). 남은 것은 refresh token 갱신과 폐기, 두 헤더에 다른 사용자의 토큰을 넣은 경우, 그리고 Bedrock 모델 권한이 없어 확인하지 못한 답변 생성이다. 그 전에는 이 표를 비공개 데이터의 근거로 쓰지 않는다.
+13개 패치를 배포한 뒤 웹의 실제 Gateway 호출이 사용자 정의 헤더를 실어 CORS preflight와 Gateway를 지나 Context Manager에 닿았다. MCP 경로는 VPC 안에서 Gateway 주소가 풀리지 않아 처음에 막혔고, Gateway 전용 VPC 엔드포인트를 더한 뒤 끝까지 통과했다(#134). 이 계정은 Claude Sonnet 5 호출이 계정 단위로 막혀 있어 답변 모델을 Haiku 4.5로 바꿔 다시 배포했고, 갱신, 폐기, 답변 생성을 이어서 확인했다.
+
+폐기 결과는 D6에서 예상한 그대로다. refresh token을 폐기하면 새 토큰은 받을 수 없지만, 이미 받은 액세스 토큰은 오프라인 검증이라 만료 전까지 계속 통과한다. 웹 토큰은 수명이 15분이라 그 안에서 끝나지만, MCP 토큰은 하루까지 남으므로 즉시 끊으려면 무효화 목록이 따로 있어야 한다. 만료된 토큰이 거절되는지는 단위 테스트로 확인했고, 샌드박스에서는 토큰이 남은 탭을 잃어 다시 보지 못했다. 다른 사용자의 토큰을 두 헤더에 나눠 넣은 경우는 두 번째 사용자가 없어 아직 확인하지 않았다.
 
 ## 설계 결정
 
@@ -149,7 +154,7 @@ AgentCore의 allowedClients는 `client_id` 클레임만 비교하는데, Entra v
 3. 완료: Cognito 리소스 서버와 범위, V2 트리거, 15분 수명(#124), Managed Login 전환(#129), Gateway 스택과 두 단계 배포(#125).
 4. 완료: [#104](https://github.com/YoungJinJung/team-context/issues/104) 샌드박스([계획](sandbox.md)) 배포와 시험용 런타임 확인. 위 "샌드박스에서 확인한 것"이 결과이고, Codex 교차 검토 지적도 이번 개정에 반영했다.
 5. 완료: IAM 런타임과 리소스 정책, Gateway IAM target과 이름 접두사 신뢰, 웹·MCP 서버의 사용자 정의 헤더, Context Manager의 토큰 검증(#131). 세션 소유 확인, 기록 재사용 중단, mcp-proxy 토큰 전달(#133). 런타임 점검 스크립트와 `CoaIdentity` 클라이언트 목록(#132). `iam:PassRole` 제한은 운영자가 설정한다.
-6. 진행 중: 14개 패치로 샌드박스를 다시 배포해 웹과 MCP 경로, 직접 호출 차단, 토큰·세션 거절을 확인했다. 갱신·폐기, 두 헤더의 토큰 불일치, Bedrock 모델 권한이 남았고, 그 전에는 비공개 데이터를 넣지 않는다.
+6. 진행 중: 14개 패치로 샌드박스를 다시 배포해 웹과 MCP 경로, 직접 호출 차단, 토큰·세션 거절을 확인했다. Haiku 4.5로 다시 배포해 갱신, 폐기, 같은 사용자의 토큰 섞기, 답변 생성도 확인했다. 다른 사용자의 토큰을 섞는 경우가 남았고, 그 전에는 비공개 데이터를 넣지 않는다.
 
 ## 결정이 필요한 것
 
