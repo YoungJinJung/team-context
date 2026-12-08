@@ -679,12 +679,12 @@ def test_coa_export_rewrites_changed_pull_request_and_deletes_old_document():
     try:
         for record, expected in ((first, {'written': 1, 'deleted': 0, 'documents': 1}), (first, {'written': 0, 'deleted': 0, 'documents': 1}), (changed, {'written': 1, 'deleted': 1, 'documents': 1})):
             s3.put_object(Bucket='team-context-records', Key=snapshot, Body=json.dumps({'visibility': 'private', 'repository_id': scope_id, 'records': [record]}).encode())
-            assert coa_export.export('github', scope_id, bucket) == expected
+            assert coa_export.export('github', scope_id, bucket, documents=s3) == expected
             assert keys() == [f'{prefix}5/{content_digest(record)}.md']
         body = s3.get_object(Bucket=bucket, Key=keys()[0])['Body'].read().decode()
         assert body.startswith('# Changed\n\nhttps://github.com/o/r/pull/5\n')
         s3.put_object(Bucket='team-context-records', Key=snapshot, Body=json.dumps({'visibility': 'private', 'repository_id': scope_id, 'records': []}).encode())
-        assert coa_export.export('github', scope_id, bucket) == {'written': 0, 'deleted': 1, 'documents': 0}
+        assert coa_export.export('github', scope_id, bucket, documents=s3) == {'written': 0, 'deleted': 1, 'documents': 0}
         assert keys() == []
     finally:
         s3.delete_object(Bucket='team-context-records', Key=snapshot)

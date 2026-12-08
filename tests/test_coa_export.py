@@ -23,8 +23,10 @@ def storage(snapshot, existing=(), raw=None):
 
 
 def run(s3, provider='github', scope_id=42, bucket='coa-docs'):
-    with patch('auth.coa_export.clients', return_value=(s3, Mock())):
-        return coa_export.export(provider, scope_id, bucket)
+    with patch('auth.coa_export.clients', return_value=(s3, Mock())), patch('auth.coa_export.boto3.client') as client:
+        result = coa_export.export(provider, scope_id, bucket, documents=s3)
+    client.assert_not_called()
+    return result
 
 
 def snapshot(records, provider='github', scope_id=42):
@@ -137,8 +139,9 @@ def test_snapshot_stream_is_closed():
 def test_cli_exports_and_prints_counts(capsys):
     import runpy
     s3 = storage(snapshot([GITLAB], 'gitlab', 9))
-    with patch('sys.argv', ['coa_export', 'gitlab', '9', 'coa-docs']), patch('storage.clients', return_value=(s3, Mock())):
+    with patch('sys.argv', ['coa_export', 'gitlab', '9', 'coa-docs']), patch('storage.clients', return_value=(s3, Mock())), patch('boto3.client', return_value=s3) as client:
         runpy.run_module('auth.coa_export', run_name='__main__')
+    client.assert_called_once_with('s3')
     assert capsys.readouterr().out == '{"written": 1, "deleted": 0, "documents": 1}\n'
     assert s3.put_object.call_args.kwargs['Bucket'] == 'coa-docs'
 
@@ -156,3 +159,14 @@ def test_snapshot_read_is_bounded():
     s3.get_object.return_value = {'Body': stream}
     run(s3)
     stream.read.assert_called_once_with(coa_export.MAX_BYTES + 1)
+
+
+def test_documents_default_to_aws_s3_while_snapshot_comes_from_store():
+    store, documents = storage(snapshot([GITHUB])), storage(None)
+    with patch('auth.coa_export.clients', return_value=(store, Mock())), patch('auth.coa_export.boto3.client', return_value=documents) as client:
+        assert coa_export.export('github', 42, 'coa-docs') == {'written': 1, 'deleted': 0, 'documents': 1}
+    client.assert_called_once_with('s3')
+    store.put_object.assert_not_called()
+    store.get_paginator.assert_not_called()
+    documents.get_object.assert_not_called()
+    assert documents.put_object.call_args.kwargs['Key'] == key('github', 42, 7, GITHUB)
