@@ -296,3 +296,13 @@ jobs:
             coa-upstream/packages/context-manager/tests/unit/test_orchestrator.py
       - name: Test private source gate mutations
         run: python3 tests/coa_private_source_gate_mutations.py coa-upstream
+      - name: Apply COA private source CDK patch
+        run: git -C coa-upstream apply "$GITHUB_WORKSPACE/patches/coa-v0.3.11-private-source-cdk.patch"
+      - name: Test COA private source stack synthesis
+        working-directory: coa-upstream
+        env:
+          # These tests check CloudFormation properties; skip Lambda asset bundling, which needs a full build.
+          CDK_CONTEXT_JSON: '{"aws:cdk:bundling-stacks": []}'
+        run: pnpm --filter coa-infra exec jest test/services/serve-stack.test.ts test/services/team-context-gateway-stack.test.ts test/team-context-gateway-app.test.ts --runInBand --coverage=false
+      - name: Test private source CDK mutations
+        run: python3 tests/coa_private_source_cdk_mutations.py coa-upstream
