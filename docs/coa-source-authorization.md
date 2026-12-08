@@ -64,7 +64,7 @@ Context Manager를 거치지 않는 길은 이 설계로 막히지 않는다. �
 
 1. 이 설계 문서.
 2. 완료: Context Manager 패치(`coa-v0.3.11-private-source-gate.patch`): 비공개 모드 설정, 확인 모듈(자격 증명 조회, 제공자 재확인, 키 해석), `VectorRetriever.search` 확인, S4의 경로 차단과 기록 메시지 비우기. 패치 안의 단위 테스트, `tests/coa_*_mutations.py` 변이 스크립트, CI 단계를 함께 넣는다.
-3. CDK 패치: Context Manager 역할에 자격 증명 접두사의 `secretsmanager:GetSecretValue`와 KMS 복호화 권한, 비공개 모드와 문서 출처 ID 환경 변수. 런타임에서 `api.github.com`과 `gitlab.com`으로 나가는 경로를 확인한다.
+3. 완료: CDK 패치(`coa-v0.3.11-private-source-cdk.patch`): `team_context_private_sources`를 켜면 문서 출처 ID, 자격 증명 접두사, KMS 키를 모두 요구하고 Context Manager 환경 변수로 넘긴다. 역할에는 그 접두사 아래 비밀의 `secretsmanager:GetSecretValue`와 Secrets Manager를 거친 `kms:Decrypt`만 준다. 접두사는 `/`로 끝나야 하고 COA 자원 접두사로 시작할 수 없다. 그렇지 않으면 네임스페이스 태그로 묶인 JDBC 자격 증명까지 열린다. 런타임은 이미 NAT가 있는 서브넷에서 외부 443을 허용하므로 나가는 경로는 추가하지 않았고, 실제 호출은 5단계에서 확인한다.
 4. team-context 내보내기: PR 하나를 S3 키 형식에 맞춘 문서 하나로 쓰고, 바뀐 PR은 새 digest로 다시 쓰고 이전 문서는 지운다. LocalStack 통합 테스트를 붙인다.
 5. 샌드박스 확인: 서로 다른 두 사용자, 권한 회수, 바뀐 PR과 지운 PR, 제공자 장애, 꺼 둔 경로. #99가 끝나기 전에는 시험용 공개 저장소만 쓴다.
 

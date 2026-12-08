@@ -1,0 +1,192 @@
+diff --git a/infra/lib/stacks/services/serve-stack.ts b/infra/lib/stacks/services/serve-stack.ts
+index d1fa6b2..3235763 100644
+--- a/infra/lib/stacks/services/serve-stack.ts
++++ b/infra/lib/stacks/services/serve-stack.ts
+@@ -4,6 +4,7 @@
+ import * as cdk from "aws-cdk-lib";
+ import * as bedrockagentcore from "aws-cdk-lib/aws-bedrockagentcore";
+ import { delegatedAccessToken, TEAM_CONTEXT_TOKEN_HEADER } from "./team-context-access-token";
++import { teamContextPrivateSources } from "./team-context-private-sources";
+ import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
+ import * as ec2 from "aws-cdk-lib/aws-ec2";
+ import * as iam from "aws-cdk-lib/aws-iam";
+@@ -489,6 +490,9 @@ export class ServeStack extends SCLStack {
+         );
+       }
+ 
++      // Team Context: private-source mode is off unless fully configured.
++      const privateSources = teamContextPrivateSources(this, prefix);
++
+       const runtime = new bedrockagentcore.Runtime(this, "AgentCoreRuntime", {
+         runtimeName,
+         agentRuntimeArtifact:
+@@ -529,6 +533,7 @@ export class ServeStack extends SCLStack {
+           TEAM_CONTEXT_AUDIENCE: accessToken.resourceUrl,
+           TEAM_CONTEXT_SCOPE: accessToken.scope,
+           TEAM_CONTEXT_CLIENT_IDS: `${clientId},${mcpClientId}`,
++          ...privateSources.environment,
+           LOG_LEVEL: "INFO",
+           AWS_REGION: region,
+           NEPTUNE_ENDPOINT: props.neptuneEndpoint,
+@@ -803,6 +808,8 @@ export class ServeStack extends SCLStack {
+         credentialProviderConfigurations: [{ credentialProviderType: "GATEWAY_IAM_ROLE" }],
+       });
+ 
++      privateSources.grant(runtime);
++
+       // Grant runtime access to Memory (short-term read/write for session history)
+       memory.grantWrite(runtime);
+       memory.grantRead(runtime);
+diff --git a/infra/lib/stacks/services/team-context-private-sources.ts b/infra/lib/stacks/services/team-context-private-sources.ts
+new file mode 100644
+index 0000000..640fb90
+--- /dev/null
++++ b/infra/lib/stacks/services/team-context-private-sources.ts
+@@ -0,0 +1,74 @@
++// Team Context: deployment-wide private-source mode for the Context Manager (team-context #73).
++import * as iam from "aws-cdk-lib/aws-iam";
++import { IConstruct } from "constructs";
++import { teamContextEnvironment } from "../../utils/team-context-env";
++
++const DOC_SOURCE_ID = /^[A-Za-z0-9_-]{1,128}$/;
++// A path ending in "/": the grant below then covers only secrets under it.
++const CREDENTIAL_PREFIX = /^[A-Za-z0-9_+=.@-]+(\/[A-Za-z0-9_+=.@-]+)*\/$/;
++const KMS_KEY = /^arn:(aws(?:-[a-z]+)*):kms:([a-z0-9-]+):([0-9]{12}):key\/(?:mrk-[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
++
++export interface TeamContextPrivateSources {
++  /** Context Manager variables; empty when private mode is off. */
++  readonly environment: Record<string, string>;
++  /** Let the runtime read users' provider credentials; no-op when off. */
++  grant(runtime: iam.IGrantable): void;
++}
++
++/**
++ * Read `team_context_private_sources` and, when it is on, the Team Context
++ * document source, the source-credential secret prefix and its KMS key.
++ * Synthesis fails rather than deploying a half-configured private mode.
++ */
++export function teamContextPrivateSources(scope: IConstruct, resourcePrefix: string): TeamContextPrivateSources {
++  const node = scope.node;
++  const flag = node.tryGetContext("team_context_private_sources");
++  if (![undefined, false, "false", true, "true"].includes(flag)) {
++    throw new Error("team_context_private_sources must be true or false");
++  }
++  if (flag !== true && flag !== "true") {
++    return { environment: {}, grant: () => undefined };
++  }
++  const docSourceId = node.tryGetContext("team_context_doc_source_id");
++  const credentialPrefix = node.tryGetContext("team_context_credential_prefix");
++  const kmsKeyArn = node.tryGetContext("team_context_credential_kms_key_arn");
++  if (typeof docSourceId !== "string" || !DOC_SOURCE_ID.test(docSourceId)) {
++    throw new Error("team_context_doc_source_id must be a COA document source ID");
++  }
++  // The prefix must not reach COA's own `{prefix}-...` secrets: an unconditioned
++  // grant there would bypass the namespace tag on JDBC credential secrets.
++  if (
++    typeof credentialPrefix !== "string" ||
++    credentialPrefix.length > 300 ||
++    !CREDENTIAL_PREFIX.test(credentialPrefix) ||
++    credentialPrefix.startsWith(`${resourcePrefix}-`)
++  ) {
++    throw new Error("team_context_credential_prefix must be a secret path ending in / outside the COA resource prefix");
++  }
++  const { region, account } = teamContextEnvironment(scope);
++  const key = typeof kmsKeyArn === "string" ? KMS_KEY.exec(kmsKeyArn) : null;
++  if (!key || key[2] !== region || key[3] !== account) {
++    throw new Error("team_context_credential_kms_key_arn must be a KMS key in this account and region");
++  }
++  const partition = key[1];
++  return {
++    environment: {
++      TEAM_CONTEXT_PRIVATE_SOURCES: "1",
++      TEAM_CONTEXT_DOC_SOURCE_ID: docSourceId,
++      TEAM_CONTEXT_CREDENTIAL_PREFIX: credentialPrefix,
++    },
++    grant(runtime) {
++      runtime.grantPrincipal.addToPrincipalPolicy(new iam.PolicyStatement({
++        sid: "ReadTeamContextSourceCredentials",
++        actions: ["secretsmanager:GetSecretValue"],
++        resources: [`arn:${partition}:secretsmanager:${region}:${account}:secret:${credentialPrefix}*`],
++      }));
++      runtime.grantPrincipal.addToPrincipalPolicy(new iam.PolicyStatement({
++        sid: "DecryptTeamContextSourceCredentials",
++        actions: ["kms:Decrypt"],
++        resources: [kmsKeyArn],
++        conditions: { StringEquals: { "kms:ViaService": `secretsmanager.${region}.amazonaws.com` } },
++      }));
++    },
++  };
++}
+diff --git a/infra/test/services/serve-stack.test.ts b/infra/test/services/serve-stack.test.ts
+index 32c5e7d..d9bed2b 100644
+--- a/infra/test/services/serve-stack.test.ts
++++ b/infra/test/services/serve-stack.test.ts
+@@ -1288,3 +1288,68 @@ describe("ServeStack - RDF_SPARQL graph sources", () => {
+     });
+   });
+ });
++
++describe("ServeStack - Team Context private sources", () => {
++  const KEY = "arn:aws:kms:us-east-1:123456789012:key/0123abcd-0123-4567-89ab-0123456789ab";
++  const PRIVATE = {
++    team_context_private_sources: true,
++    team_context_doc_source_id: "src-team-context",
++    team_context_credential_prefix: "team-context/credentials/",
++    team_context_credential_kms_key_arn: KEY,
++  };
++  const runtimeEnv = (template: Template) =>
++    Object.values(template.findResources("AWS::BedrockAgentCore::Runtime"))[0].Properties.EnvironmentVariables;
++  const statements = (template: Template) =>
++    Object.values(template.findResources("AWS::IAM::Policy")).flatMap((p: any) => p.Properties.PolicyDocument.Statement);
++
++  it("is off by default, with no variables and no credential grants", () => {
++    const template = createStack();
++    expect(Object.keys(runtimeEnv(template)).filter((k) => /PRIVATE_SOURCES|DOC_SOURCE|CREDENTIAL_PREFIX/.test(k))).toEqual([]);
++    expect(statements(template).filter((s: any) => /TeamContextSourceCredentials/.test(s.Sid ?? ""))).toEqual([]);
++  });
++
++  it.each([true, "true"])("configures the runtime and grants only the credential path and key (%p)", (flag) => {
++    const template = createStack({ ...PRIVATE, team_context_private_sources: flag });
++    expect(runtimeEnv(template)).toMatchObject({
++      TEAM_CONTEXT_PRIVATE_SOURCES: "1",
++      TEAM_CONTEXT_DOC_SOURCE_ID: "src-team-context",
++      TEAM_CONTEXT_CREDENTIAL_PREFIX: "team-context/credentials/",
++    });
++    const all = statements(template);
++    expect(all.find((s: any) => s.Sid === "ReadTeamContextSourceCredentials")).toEqual({
++      Sid: "ReadTeamContextSourceCredentials",
++      Effect: "Allow",
++      Action: "secretsmanager:GetSecretValue",
++      Resource: "arn:aws:secretsmanager:us-east-1:123456789012:secret:team-context/credentials/*",
++    });
++    expect(all.find((s: any) => s.Sid === "DecryptTeamContextSourceCredentials")).toEqual({
++      Sid: "DecryptTeamContextSourceCredentials",
++      Effect: "Allow",
++      Action: "kms:Decrypt",
++      Resource: KEY,
++      Condition: { StringEquals: { "kms:ViaService": "secretsmanager.us-east-1.amazonaws.com" } },
++    });
++  });
++
++  it("is off when explicitly false, even with other settings present", () => {
++    const template = createStack({ ...PRIVATE, team_context_private_sources: "false" });
++    expect(runtimeEnv(template).TEAM_CONTEXT_PRIVATE_SOURCES).toBeUndefined();
++  });
++
++  it.each([
++    [{ team_context_private_sources: "yes" }, /team_context_private_sources/],
++    [{ team_context_doc_source_id: undefined }, /team_context_doc_source_id/],
++    [{ team_context_doc_source_id: "../other" }, /team_context_doc_source_id/],
++    [{ team_context_credential_prefix: undefined }, /team_context_credential_prefix/],
++    [{ team_context_credential_prefix: "team-context/credentials" }, /team_context_credential_prefix/],
++    [{ team_context_credential_prefix: "team-context/*/" }, /team_context_credential_prefix/],
++    [{ team_context_credential_prefix: "/" }, /team_context_credential_prefix/],
++    [{ team_context_credential_prefix: `${DEFAULT_RESOURCE_PREFIX}-team-context/` }, /team_context_credential_prefix/],
++    [{ team_context_credential_kms_key_arn: undefined }, /team_context_credential_kms_key_arn/],
++    [{ team_context_credential_kms_key_arn: KEY.replace("123456789012", "210987654321") }, /team_context_credential_kms_key_arn/],
++    [{ team_context_credential_kms_key_arn: KEY.replace("us-east-1", "us-west-2") }, /team_context_credential_kms_key_arn/],
++    [{ team_context_credential_kms_key_arn: "arn:aws:kms:us-east-1:123456789012:alias/team-context" }, /team_context_credential_kms_key_arn/],
++  ])("refuses an incomplete private mode %o", (changes, error) => {
++    expect(() => createStack({ ...PRIVATE, ...changes })).toThrow(error);
++  });
++});
