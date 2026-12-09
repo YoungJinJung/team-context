@@ -22,6 +22,21 @@ MUTATIONS = {
     'key_grant_wide': (MODE, 'resources: [kmsKeyArn],', 'resources: ["*"],'),
     'key_outside_secrets_manager': (MODE,
         '        conditions: { StringEquals: { "kms:ViaService": `secretsmanager.${region}.amazonaws.com` } },\n', ''),
+    'lockdown_dropped': (SERVE, '      privateSources.lockDown(runtime, agentCoreSg, props.vpc, aossProxyFn);\n', ''),
+    'neptune_allowed': (MODE, '  "neptune-db:*",\n', ''),
+    'objects_allowed': (MODE, '  "s3:*",\n', ''),
+    'direct_aoss_allowed': (MODE, '  "aoss:*",\n', ''),
+    'data_deny_becomes_allow': (MODE, '        sid: "DenyTeamContextUngatedData",\n        effect: iam.Effect.DENY,',
+                                '        sid: "DenyTeamContextUngatedData",\n        effect: iam.Effect.ALLOW,'),
+    'any_function_invocable': (MODE, 'notResources: [vectorProxy.functionArn, `${vectorProxy.functionArn}:*`],',
+                               'notResources: ["*"],'),
+    'proxy_denied': (MODE, 'notResources: [vectorProxy.functionArn, `${vectorProxy.functionArn}:*`],',
+                     'resources: ["*"],'),
+    'egress_kept': (MODE, '      (securityGroup.node.defaultChild as ec2.CfnSecurityGroup).addPropertyOverride(',
+                    '      void (securityGroup.node.defaultChild as ec2.CfnSecurityGroup).addMetadata('),
+    'vkg_port_open': (MODE, '        https("0.0.0.0/0", "HTTPS to external services via NAT"),\n',
+                      '        https("0.0.0.0/0", "HTTPS to external services via NAT"),\n'
+                      '        { CidrIp: vpc.vpcCidrBlock, IpProtocol: "tcp", FromPort: 8080, ToPort: 8080 },\n'),
 }
 
 

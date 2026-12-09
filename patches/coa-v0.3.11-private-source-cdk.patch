@@ -1,5 +1,5 @@
 diff --git a/infra/lib/stacks/services/serve-stack.ts b/infra/lib/stacks/services/serve-stack.ts
-index d1fa6b2..3235763 100644
+index d1fa6b2..7099120 100644
 --- a/infra/lib/stacks/services/serve-stack.ts
 +++ b/infra/lib/stacks/services/serve-stack.ts
 @@ -4,6 +4,7 @@
@@ -28,29 +28,45 @@ index d1fa6b2..3235763 100644
            LOG_LEVEL: "INFO",
            AWS_REGION: region,
            NEPTUNE_ENDPOINT: props.neptuneEndpoint,
-@@ -803,6 +808,8 @@ export class ServeStack extends SCLStack {
+@@ -803,6 +808,9 @@ export class ServeStack extends SCLStack {
          credentialProviderConfigurations: [{ credentialProviderType: "GATEWAY_IAM_ROLE" }],
        });
  
 +      privateSources.grant(runtime);
++      privateSources.lockDown(runtime, agentCoreSg, props.vpc, aossProxyFn);
 +
        // Grant runtime access to Memory (short-term read/write for session history)
        memory.grantWrite(runtime);
        memory.grantRead(runtime);
 diff --git a/infra/lib/stacks/services/team-context-private-sources.ts b/infra/lib/stacks/services/team-context-private-sources.ts
 new file mode 100644
-index 0000000..640fb90
+index 0000000..35b9890
 --- /dev/null
 +++ b/infra/lib/stacks/services/team-context-private-sources.ts
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,117 @@
 +// Team Context: deployment-wide private-source mode for the Context Manager (team-context #73).
++import * as ec2 from "aws-cdk-lib/aws-ec2";
 +import * as iam from "aws-cdk-lib/aws-iam";
++import * as lambda from "aws-cdk-lib/aws-lambda";
 +import { IConstruct } from "constructs";
 +import { teamContextEnvironment } from "../../utils/team-context-env";
 +
 +const DOC_SOURCE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 +// A path ending in "/": the grant below then covers only secrets under it.
 +const CREDENTIAL_PREFIX = /^[A-Za-z0-9_+=.@-]+(\/[A-Za-z0-9_+=.@-]+)*\/$/;
++// Stores whose content has no per-item source provenance. Private mode reaches
++// documents only through the AOSS search proxy, whose hits the runtime gates.
++const UNGATED_DATA_ACTIONS = [
++  "aoss:*",
++  "athena:*",
++  "glue:*",
++  "lakeformation:*",
++  "neptune-db:*",
++  "neptune-graph:*",
++  "redshift-data:*",
++  "redshift-serverless:*",
++  "s3:*",
++];
 +const KMS_KEY = /^arn:(aws(?:-[a-z]+)*):kms:([a-z0-9-]+):([0-9]{12}):key\/(?:mrk-[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 +
 +export interface TeamContextPrivateSources {
@@ -58,6 +74,11 @@ index 0000000..640fb90
 +  readonly environment: Record<string, string>;
 +  /** Let the runtime read users' provider credentials; no-op when off. */
 +  grant(runtime: iam.IGrantable): void;
++  /**
++   * Deny the runtime every data path but the vector proxy, and every network
++   * path but HTTPS; no-op when off.
++   */
++  lockDown(runtime: iam.IGrantable, securityGroup: ec2.SecurityGroup, vpc: ec2.IVpc, vectorProxy: lambda.IFunction): void;
 +}
 +
 +/**
@@ -72,7 +93,7 @@ index 0000000..640fb90
 +    throw new Error("team_context_private_sources must be true or false");
 +  }
 +  if (flag !== true && flag !== "true") {
-+    return { environment: {}, grant: () => undefined };
++    return { environment: {}, grant: () => undefined, lockDown: () => undefined };
 +  }
 +  const docSourceId = node.tryGetContext("team_context_doc_source_id");
 +  const credentialPrefix = node.tryGetContext("team_context_credential_prefix");
@@ -115,13 +136,36 @@ index 0000000..640fb90
 +        conditions: { StringEquals: { "kms:ViaService": `secretsmanager.${region}.amazonaws.com` } },
 +      }));
 +    },
++    lockDown(runtime, securityGroup, vpc, vectorProxy) {
++      // Explicit denies also override any Allow that COA adds later.
++      runtime.grantPrincipal.addToPrincipalPolicy(new iam.PolicyStatement({
++        sid: "DenyTeamContextUngatedData",
++        effect: iam.Effect.DENY,
++        actions: UNGATED_DATA_ACTIONS,
++        resources: ["*"],
++      }));
++      runtime.grantPrincipal.addToPrincipalPolicy(new iam.PolicyStatement({
++        sid: "DenyTeamContextOtherFunctions",
++        effect: iam.Effect.DENY,
++        actions: ["lambda:InvokeFunction"],
++        notResources: [vectorProxy.functionArn, `${vectorProxy.functionArn}:*`],
++      }));
++      // The VKG service and JDBC databases have no IAM check, so close their
++      // ports: HTTPS reaches VPC endpoints, the provider APIs and nothing else.
++      const https = (cidrIp: string, description: string) =>
++        ({ CidrIp: cidrIp, IpProtocol: "tcp", FromPort: 443, ToPort: 443, Description: description });
++      (securityGroup.node.defaultChild as ec2.CfnSecurityGroup).addPropertyOverride("SecurityGroupEgress", [
++        https(vpc.vpcCidrBlock, "HTTPS to VPC endpoints"),
++        https("0.0.0.0/0", "HTTPS to external services via NAT"),
++      ]);
++    },
 +  };
 +}
 diff --git a/infra/test/services/serve-stack.test.ts b/infra/test/services/serve-stack.test.ts
-index 32c5e7d..d9bed2b 100644
+index 32c5e7d..014ec07 100644
 --- a/infra/test/services/serve-stack.test.ts
 +++ b/infra/test/services/serve-stack.test.ts
-@@ -1288,3 +1288,68 @@ describe("ServeStack - RDF_SPARQL graph sources", () => {
+@@ -1288,3 +1288,126 @@ describe("ServeStack - RDF_SPARQL graph sources", () => {
      });
    });
  });
@@ -166,6 +210,64 @@ index 32c5e7d..d9bed2b 100644
 +      Resource: KEY,
 +      Condition: { StringEquals: { "kms:ViaService": "secretsmanager.us-east-1.amazonaws.com" } },
 +    });
++  });
++
++  const runtimeEgress = (template: Template) =>
++    Object.values(
++      template.findResources("AWS::EC2::SecurityGroup", {
++        Properties: { GroupDescription: "AgentCore Runtime - Context Manager" },
++      }),
++    )[0].Properties.SecurityGroupEgress;
++  const denies = (template: Template) => statements(template).filter((s: any) => s.Effect === "Deny" && /TeamContext/.test(s.Sid ?? ""));
++
++  it("leaves the runtime's data and network paths alone when off", () => {
++    const template = createStack();
++    expect(denies(template)).toEqual([]);
++    expect(runtimeEgress(template).map((r: any) => r.FromPort)).toEqual(expect.arrayContaining([443, 8080, 8182, 5432]));
++  });
++
++  it("denies every ungated store and every function but the vector proxy", () => {
++    const template = createStack(PRIVATE);
++    const [proxy] = Object.keys(
++      template.findResources("AWS::Lambda::Function", { Properties: { Handler: "index.handler", FunctionName: Match.stringLikeRegexp("aoss-search-proxy") } }),
++    );
++    expect(proxy).toBeDefined();
++    expect(denies(template)).toEqual([
++      {
++        Sid: "DenyTeamContextUngatedData",
++        Effect: "Deny",
++        Action: [
++          "aoss:*",
++          "athena:*",
++          "glue:*",
++          "lakeformation:*",
++          "neptune-db:*",
++          "neptune-graph:*",
++          "redshift-data:*",
++          "redshift-serverless:*",
++          "s3:*",
++        ],
++        Resource: "*",
++      },
++      {
++        Sid: "DenyTeamContextOtherFunctions",
++        Effect: "Deny",
++        Action: "lambda:InvokeFunction",
++        NotResource: [{ "Fn::GetAtt": [proxy, "Arn"] }, { "Fn::Join": ["", [{ "Fn::GetAtt": [proxy, "Arn"] }, ":*"]] }],
++      },
++    ]);
++    // The gated vector path still works: the proxy invoke Allow is untouched.
++    expect(statements(template)).toContainEqual(
++      expect.objectContaining({ Effect: "Allow", Action: "lambda:InvokeFunction", Resource: expect.arrayContaining([{ "Fn::GetAtt": [proxy, "Arn"] }]) }),
++    );
++  });
++
++  it("keeps only HTTPS egress, closing Neptune, VKG and JDBC ports", () => {
++    const template = createStack({ ...PRIVATE, jdbc_peer_cidrs: "10.99.0.0/16" });
++    const egress = runtimeEgress(template);
++    expect(egress).toHaveLength(2);
++    expect(egress.every((r: any) => r.IpProtocol === "tcp" && r.FromPort === 443 && r.ToPort === 443)).toBe(true);
++    expect(egress.map((r: any) => r.CidrIp)).toContainEqual("0.0.0.0/0");
 +  });
 +
 +  it("is off when explicitly false, even with other settings present", () => {
