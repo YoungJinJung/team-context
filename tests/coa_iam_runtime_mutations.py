@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 AUTH = Path('packages/context-manager/src/coa_serve/auth.py')
+MAIN = Path('packages/context-manager/src/coa_serve/main.py')
 SERVE = Path('infra/lib/stacks/services/serve-stack.ts')
 GATEWAY = Path('infra/lib/stacks/services/team-context-gateway-stack.ts')
 MCP = Path('packages/mcp-server/src/coa_mcp/clients/context_manager.py')
@@ -20,6 +21,8 @@ MUTATIONS = {
     'cm_any_client': (AUTH, '            or claims.get("client_id") not in rule.clients\n', ''),
     'cm_any_scope': (AUTH, '            or rule.scope not in scopes.split()\n', ''),
     'cm_accepts_m2m': (AUTH, '            or not isinstance(claims.get("username"), str)\n            or not claims["username"]\n', ''),
+    'cm_audit_dropped': (MAIN, '    logger.info("invoke_requester",', '    dict(event="invoke_requester",'),
+    'cm_audit_payload_user': (MAIN, 'user_id=_jwt_user_id, action=', 'user_id=(payload.get("profile") or {}).get("userId"), action='),
     'cm_unconfigured_passes': (AUTH, 'if not (issuer and audience and scope and clients):', 'if not issuer:'),
     'runtime_jwt_passthrough': (SERVE, 'credentialProviderType: "GATEWAY_IAM_ROLE"', 'credentialProviderType: "JWT_PASSTHROUGH"'),
     'runtime_allows_authorization': (SERVE, 'allowlistedHeaders: [TEAM_CONTEXT_TOKEN_HEADER],', 'allowlistedHeaders: ["Authorization"],'),
@@ -84,7 +87,7 @@ def run(checkout):
                      'tests/unit/utils/gateway-requests.test.tsx'], root / 'packages/web-app', os.environ.copy(),
                     r'Tests\s+\d+ failed'),
         }
-        suite_for = {AUTH: 'cm', MCP: 'mcp', SERVE: 'infra', GATEWAY: 'infra', WEB: 'web', STREAM: 'web'}
+        suite_for = {AUTH: 'cm', MAIN: 'cm', MCP: 'mcp', SERVE: 'infra', GATEWAY: 'infra', WEB: 'web', STREAM: 'web'}
         for name, (command, cwd, env, _) in suites.items():
             baseline = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True)
             if baseline.returncode != 0:

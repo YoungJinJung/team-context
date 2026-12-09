@@ -512,6 +512,20 @@ index f6352ba..73c4ddb 100644
      """
      if jwt_user_id:
          return jwt_user_id
+diff --git a/packages/context-manager/src/coa_serve/main.py b/packages/context-manager/src/coa_serve/main.py
+index cefe2de..6ce3b9b 100644
+--- a/packages/context-manager/src/coa_serve/main.py
++++ b/packages/context-manager/src/coa_serve/main.py
+@@ -1343,6 +1343,9 @@ async def invoke(payload: dict, context=None):
+         else:
+             yield AccessDeniedError("Authentication required").to_dict(request_id)
+         return
++    # Audit the verified header subject: the gateway logs the Authorization user, who may differ.
++    logger.info("invoke_requester", user_id=_jwt_user_id, action=payload.get("action") or "query",
++                request_id=payload.get("requestId"))
+ 
+     try:
+         await _ensure_initialized()
 diff --git a/packages/context-manager/tests/unit/conftest.py b/packages/context-manager/tests/unit/conftest.py
 index fff0234..1568433 100644
 --- a/packages/context-manager/tests/unit/conftest.py
@@ -761,15 +775,19 @@ index ea13514..f49e9c2 100644
 +    auth._rule.cache_clear()
 +    assert TokenClaims.from_request_context(user_context()) is None
 diff --git a/packages/context-manager/tests/unit/test_jwt_subject_gate.py b/packages/context-manager/tests/unit/test_jwt_subject_gate.py
-index fe38c5e..f963377 100644
+index fe38c5e..b440a6e 100644
 --- a/packages/context-manager/tests/unit/test_jwt_subject_gate.py
 +++ b/packages/context-manager/tests/unit/test_jwt_subject_gate.py
-@@ -8,10 +8,11 @@ import jwt
- import pytest
- from coa_serve import main
+@@ -6,12 +6,14 @@ from unittest.mock import AsyncMock
  
-+from .team_context_tokens import user_context
+ import jwt
+ import pytest
+-from coa_serve import main
++import structlog
++from coa_serve import auth, main
 +
++from .team_context_tokens import sign, user_context
+ 
  
  def context_for(sub):
 -    token = jwt.encode({"sub": sub}, "x" * 32, algorithm="HS256")
@@ -778,6 +796,21 @@ index fe38c5e..f963377 100644
  
  
  async def invoke(payload, context):
+@@ -62,3 +64,14 @@ async def test_malformed_payload_denies_before_initialization(monkeypatch, paylo
+     output = await invoke(payload, context_for("alice"))
+     assert output[0]["statusCode"] == 403
+     init.assert_not_awaited()
++
++
++@pytest.mark.asyncio
++async def test_audit_names_the_header_subject_not_the_authorization_user(monkeypatch):
++    monkeypatch.setattr(main, "_ensure_initialized", AsyncMock(side_effect=RuntimeError("stop here")))
++    context = SimpleNamespace(request_headers={auth.TOKEN_HEADER: sign(sub="bob", username="bob"),
++                                               "Authorization": "Bearer " + sign(sub="alice", username="alice")})
++    with structlog.testing.capture_logs() as logs:
++        await invoke({"query": "hello", "requestId": "req-9", "profile": {"userId": "mallory"}}, context)
++    audit = [entry for entry in logs if entry["event"] == "invoke_requester"]
++    assert audit == [{"event": "invoke_requester", "log_level": "info", "user_id": "bob", "action": "query", "request_id": "req-9"}]
 diff --git a/packages/context-manager/tests/unit/test_main.py b/packages/context-manager/tests/unit/test_main.py
 index 1d1f5e2..19fe40b 100644
 --- a/packages/context-manager/tests/unit/test_main.py
