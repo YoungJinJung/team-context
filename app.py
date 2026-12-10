@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import connectors
 from storage import persist, search, remove_public_source, cleanup_unavailable, list_public_sources
-from auth.sessions import Sessions
+from auth.sessions import Sessions, prune_expired
 from auth.providers import PROVIDERS
 from auth import atlassian_preview, github_private
 from auth import linear_preview, teams, teams_preview, gitlab, gitlab_preview, gitlab_private, github, github_preview
@@ -331,6 +331,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    try:
+        print(f"Removed {prune_expired()} expired connections", flush=True)
+    except Exception:
+        print("Expired connection cleanup skipped; it runs again on the next start", flush=True)
     server = ThreadingHTTPServer(("127.0.0.1", 8765), Handler)
     print("Open http://127.0.0.1:8765", flush=True)
     server.serve_forever()

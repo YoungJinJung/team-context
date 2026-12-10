@@ -113,6 +113,30 @@ def test_second_process_uses_pair_rotated_by_first():
         first.disconnect(cookie)
 
 
+def test_prune_removes_only_expired_connections():
+    from unittest.mock import patch
+    from auth import session_store, vault
+    from botocore.exceptions import ClientError
+    from auth.sessions import prune_expired
+    old, live = 'o' * 43, 'l' * 43
+    old_secret, live_secret = vault.create({'access_token': 'old'}), vault.create({'access_token': 'live'})
+    try:
+        with patch('auth.session_store.time.time', return_value=1000):
+            session_store.put(old, old_secret, namespace='gitlab')
+        session_store.put(live, live_secret, namespace='gitlab')
+        assert prune_expired() >= 1
+        assert session_store.get(live, namespace='gitlab') == live_secret
+        assert vault.read(live_secret) == {'access_token': 'live'}
+        _, db = clients()
+        assert 'Item' not in db.get_item(TableName='team-context-sync', Key={'connection_id': {'S': session_store._key(old, 'gitlab')}}, ConsistentRead=True)
+        with pytest.raises(ClientError, match='ResourceNotFound|marked for deletion'):
+            vault.read(old_secret)
+    finally:
+        session_store.remove(live, namespace='gitlab')
+        vault.delete(live_secret)
+        vault.delete(old_secret)
+
+
 def test_disconnect_recovers_after_secret_already_deleted():
     from auth.sessions import Sessions
     from auth import session_store, vault

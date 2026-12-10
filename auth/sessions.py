@@ -72,3 +72,17 @@ class Sessions:
                 return operation(current['access_token'])
             vault.replace(secret_id, {**renewed, 'client_id': tokens['client_id']})
             return operation(renewed['access_token'])
+
+
+def prune_expired():
+    """Delete the secret behind each expired session reference, then the reference.
+
+    An expired reference never becomes live again, so a crash between the two steps
+    is repaired by the next run: deleting a missing secret is a no-op.
+    """
+    removed = 0
+    for key, secret_id in session_store.expired(time.time()):
+        vault.delete(secret_id)
+        session_store.drop(key)
+        removed += 1
+    return removed

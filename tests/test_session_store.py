@@ -84,3 +84,26 @@ def test_github_namespace_is_distinct():
     digest = hashlib.sha256(SESSION.encode()).hexdigest()
     assert session_store._key(SESSION, 'github') == 'session:github:' + digest
     assert session_store._key(SESSION, 'gitlab') != session_store._key(SESSION, 'github')
+
+
+def test_expired_scans_only_expired_session_references():
+    db = Mock()
+    teams = 'session:teams:' + 'b' * 64
+    db.get_paginator.return_value.paginate.return_value = [
+        {'Items': [{'connection_id': {'S': KEY}, 'secret_id': {'S': 'one'}}, {'connection_id': {'S': 'session:secret-hash'}, 'secret_id': {'S': 'bad'}}]},
+        {},
+        {'Items': [{'connection_id': {'S': teams}, 'secret_id': {'S': 'two'}}, {'connection_id': {'S': 'session:' + 'c' * 64}}, {'connection_id': {'S': 'session:Teams:' + 'd' * 64}, 'secret_id': {'S': 'bad'}}]},
+    ]
+    with patch('auth.session_store.clients', return_value=(Mock(), db)):
+        assert list(session_store.expired(150.9)) == [(KEY, 'one'), (teams, 'two')]
+    db.get_paginator.assert_called_once_with('scan')
+    db.get_paginator.return_value.paginate.assert_called_once_with(TableName='team-context-sync', FilterExpression='begins_with(connection_id, :prefix) AND expires_at <= :now', ExpressionAttributeValues={':prefix': {'S': 'session:'}, ':now': {'N': '150'}}, ProjectionExpression='connection_id, secret_id', ConsistentRead=True)
+
+
+def test_drop_deletes_only_valid_session_keys():
+    db = Mock()
+    with patch('auth.session_store.clients', return_value=(Mock(), db)):
+        session_store.drop(KEY)
+        for key in [None, 'github:a/b', 'session:' + 'a' * 63, KEY + 'a', 'x' + KEY]:
+            with pytest.raises(ValueError, match='^Invalid session key$'): session_store.drop(key)
+    db.delete_item.assert_called_once_with(TableName='team-context-sync', Key={'connection_id': {'S': KEY}})
