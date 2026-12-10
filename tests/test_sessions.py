@@ -255,3 +255,36 @@ def test_prune_keeps_reference_when_secret_delete_fails():
     with patch('auth.sessions.session_store.expired', return_value=iter([('k1', 's1')])), patch('auth.sessions.vault.delete', side_effect=OSError('down')), patch('auth.sessions.session_store.drop') as drop:
         with pytest.raises(OSError): prune_expired()
     drop.assert_not_called()
+
+
+def test_disconnect_revokes_stored_tokens_before_deleting():
+    events = []
+    revoke = Mock(side_effect=lambda tokens: events.append(('revoke', tokens)))
+    sessions = Sessions(revoke=revoke)
+    session, _ = sessions.start('client', 'http://127.0.0.1/callback')
+    with patch('auth.sessions.Authorization.exchange', return_value={}), patch('auth.sessions.vault.create', return_value='secret'), patch('auth.sessions.vault.read', return_value={'access_token': 'a'}) as read, patch('auth.sessions.vault.delete', side_effect=lambda s: events.append(('delete', s))):
+        sessions.complete(session, 'state', 'code')
+        assert sessions.disconnect(session) is True
+    read.assert_called_once_with('secret')
+    assert events == [('revoke', {'access_token': 'a'}), ('delete', 'secret')]
+    assert not sessions.connected(session)
+
+
+@pytest.mark.parametrize('read, revoke', [({'side_effect': OSError('missing')}, Mock()), ({'return_value': {'access_token': 'a'}}, Mock(side_effect=OSError('provider down')))])
+def test_failed_revocation_still_deletes_local_token(read, revoke):
+    sessions = Sessions(revoke=revoke)
+    session, _ = sessions.start('client', 'http://127.0.0.1/callback')
+    with patch('auth.sessions.Authorization.exchange', return_value={}), patch('auth.sessions.vault.create', return_value='secret'), patch('auth.sessions.vault.read', **read), patch('auth.sessions.vault.delete') as delete:
+        sessions.complete(session, 'state', 'code')
+        assert sessions.disconnect(session) is False
+    delete.assert_called_once_with('secret')
+    assert not sessions.connected(session)
+
+
+def test_disconnect_without_revocation_never_reads_token():
+    sessions = Sessions()
+    session, _ = sessions.start('client', 'http://127.0.0.1/callback')
+    with patch('auth.sessions.Authorization.exchange', return_value={}), patch('auth.sessions.vault.create', return_value='secret'), patch('auth.sessions.vault.read') as read, patch('auth.sessions.vault.delete'):
+        sessions.complete(session, 'state', 'code')
+        assert sessions.disconnect(session) is False
+    read.assert_not_called()

@@ -62,3 +62,9 @@ def test_project_validation_prevents_token_forwarding(project):
 def test_invalid_or_oversized_preview_fails(payload):
     with patch('auth.gitlab_preview.open_url', return_value=Response(json.dumps(payload).encode())):
         with pytest.raises(ValueError, match='Invalid GitLab response'): gitlab_preview.merge_requests('token', 'a/b')
+
+
+def test_revoke_names_the_public_client():
+    with patch('auth.gitlab.revoke_tokens') as revoke:
+        gitlab.revoke({'access_token': 'a', 'refresh_token': 'r', 'client_id': 'client'})
+    revoke.assert_called_once_with('https://gitlab.com/oauth/revoke', {'access_token': 'a', 'refresh_token': 'r', 'client_id': 'client'}, {'client_id': 'client'})

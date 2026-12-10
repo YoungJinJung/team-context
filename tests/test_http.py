@@ -215,8 +215,11 @@ def test_linear_disconnect_endpoint(client):
     headers = {'Host': '127.0.0.1:8765', 'Origin': 'http://127.0.0.1:8765', 'Cookie': 'team_context_session=safe-cookie'}
     with patch('app.SESSIONS.disconnect') as disconnect:
         response, data = request(client, 'POST', '/api/linear/disconnect', '', headers)
-        assert response.status == 200 and json.loads(data) == {'connected': False}
+        assert response.status == 200 and json.loads(data) == {'connected': False, 'revoked': False}
         disconnect.assert_called_once_with('safe-cookie')
+    with patch('app.SESSIONS.disconnect', return_value=True):
+        response, data = request(client, 'POST', '/api/linear/disconnect', '', headers)
+        assert response.status == 200 and json.loads(data) == {'connected': False, 'revoked': True}
     for failure, status, message in [(ValueError('private'), 404, 'No connection'), (OSError('private'), 502, 'Disconnect failed')]:
         with patch('app.SESSIONS.disconnect', side_effect=failure):
             response, data = request(client, 'POST', '/api/linear/disconnect', '', headers)
@@ -388,7 +391,7 @@ def test_teams_oauth_and_preview_routes(client):
         response, data = request(client, 'POST', '/api/teams/start', headers={**post, **cookie})
         assert response.status == 409 and json.loads(data) == {'error': 'Disconnect the existing connection first.'}
         response, data = request(client, 'POST', '/api/teams/disconnect', headers={**post, **cookie})
-        assert response.status == 200 and json.loads(data) == {'connected': False}
+        assert response.status == 200 and json.loads(data) == {'connected': False, 'revoked': False}
         sessions.disconnect.assert_called_once_with('cookie-value')
 
 
@@ -460,7 +463,7 @@ def test_gitlab_oauth_and_private_preview_routes(client):
         response, data = request(client, 'POST', '/api/gitlab/start', headers={**post, **cookie})
         assert response.status == 409 and json.loads(data) == {'error':'Disconnect the existing connection first.'}
         response, data = request(client, 'POST', '/api/gitlab/disconnect', headers={**post, **cookie})
-        assert response.status == 200 and json.loads(data) == {'connected':False}
+        assert response.status == 200 and json.loads(data) == {'connected':False, 'revoked':False}
         sessions.disconnect.assert_called_once_with('gitlab-cookie')
 
 
@@ -541,7 +544,7 @@ def test_github_oauth_and_private_preview_routes(client):
         response, data = request(client, 'POST', '/api/github/start', headers={**post, **cookie})
         assert response.status == 409 and json.loads(data) == {'error':'Disconnect the existing connection first.'}
         response, data = request(client, 'POST', '/api/github/disconnect', headers={**post, **cookie})
-        assert response.status == 200 and json.loads(data) == {'connected':False}
+        assert response.status == 200 and json.loads(data) == {'connected':False, 'revoked':False}
         sessions.disconnect.assert_called_once_with('github-cookie')
 
 
@@ -752,7 +755,7 @@ def test_atlassian_start_callback_status_disconnect_with_fake_credentials(client
         response, body = request(client, 'GET', '/api/atlassian/status', headers={**headers,'Cookie':cookie})
         assert response.status == 200 and json.loads(body) == {'connected':True}
         response, body = request(client, 'POST', '/api/atlassian/disconnect', headers={**headers,'Cookie':cookie})
-        assert response.status == 200 and json.loads(body) == {'connected':False}
+        assert response.status == 200 and json.loads(body) == {'connected':False, 'revoked':False}
         assert remove.call_args.kwargs == {'namespace':'atlassian'}
 
 
@@ -845,3 +848,11 @@ def test_teams_message_preview_is_opt_in_and_uses_the_teams_session(client, monk
         assert response.getheader('Cache-Control') == 'no-store'
         assert sessions.use.call_args.args[0] == 'teams-session'
         messages.assert_called_once_with('teams-token', 'selected-team', '19:abc@thread.tacv2')
+
+
+def test_only_providers_with_public_revocation_revoke_on_disconnect():
+    import app
+    from auth import gitlab, linear
+    assert app.SESSIONS._revoke is linear.revoke
+    assert app.GITLAB_SESSIONS._revoke is gitlab.revoke
+    assert app.GITHUB_SESSIONS._revoke is None and app.TEAMS_SESSIONS._revoke is None and app.ATLASSIAN_SESSIONS._revoke is None
