@@ -62,6 +62,13 @@ class Sessions:
             except urllib.error.HTTPError as error:
                 if error.code != 401 or not tokens.get('client_id') or not tokens.get('refresh_token'):
                     raise
-            renewed = (self._renew or refresh)(tokens['client_id'], tokens['refresh_token'])
+            try:
+                renewed = (self._renew or refresh)(tokens['client_id'], tokens['refresh_token'])
+            except Exception:
+                # Another process may have rotated the pair after our read; use the stored one.
+                current = vault.read(secret_id)
+                if current.get('refresh_token') == tokens['refresh_token'] or not current.get('access_token'):
+                    raise
+                return operation(current['access_token'])
             vault.replace(secret_id, {**renewed, 'client_id': tokens['client_id']})
             return operation(renewed['access_token'])
