@@ -109,3 +109,44 @@ def test_secret_size_limit_with_valid_json(setup,size,allowed):
             assert service.resolve('Bearer alice','github').provider_user_id==42
         else:
             with pytest.raises(ValueError): service.resolve('Bearer alice','github')
+
+
+@pytest.mark.parametrize('expires_at,renews,allowed',[
+    (1899,True,True),(1900,False,True),(1000,True,False),(-85399,True,False),(-85400,False,False),(87400,False,True),
+])
+def test_rotation_starts_near_or_shortly_after_expiry(setup,expires_at,renews,allowed):
+    service,_,secrets=setup
+    secrets.get_secret_value.return_value={'SecretString':json.dumps({**PAYLOAD,'expires_at':expires_at})}
+    with patch('auth.source_credentials.time.time',return_value=1000):
+        if allowed:
+            assert service.resolve('Bearer alice','github').access_token=='access-secret'
+        else:
+            with pytest.raises(ValueError,match='^Unable to resolve source credential$'): service.resolve('Bearer alice','github')
+    if renews:
+        secrets.rotate_secret.assert_called_once_with(SecretId=_secret_name('links/',ALICE,'github'))
+    else:
+        secrets.rotate_secret.assert_not_called()
+
+
+def test_failed_rotation_request_keeps_a_valid_credential(setup):
+    service,_,secrets=setup
+    secrets.rotate_secret.side_effect=RuntimeError('rotation in progress')
+    with patch('auth.source_credentials.time.time',return_value=1500):
+        assert service.resolve('Bearer alice','github').access_token=='access-secret'
+    secrets.rotate_secret.assert_called_once()
+
+
+@pytest.mark.parametrize('patch_data',[{'subject':'bob'},{'provider':'gitlab'},{'access_token':''},{'refresh_token':None},{'expires_at':'1500'}])
+def test_invalid_credentials_never_start_rotation(setup,patch_data):
+    service,_,secrets=setup
+    secrets.get_secret_value.return_value={'SecretString':json.dumps({**PAYLOAD,**patch_data})}
+    with patch('auth.source_credentials.time.time',return_value=1500):
+        with pytest.raises(ValueError): service.resolve('Bearer alice','github')
+    secrets.rotate_secret.assert_not_called()
+
+
+def test_smallest_provider_user_id_and_uppercase_prefix_are_accepted(setup):
+    _,verifier,secrets=setup
+    secrets.get_secret_value.return_value={'SecretString':json.dumps({**PAYLOAD,'provider_user_id':1})}
+    with patch('auth.source_credentials.time.time',return_value=1000):
+        assert SourceCredentials(verifier,secrets,'Links/').resolve('Bearer alice','github').provider_user_id==1

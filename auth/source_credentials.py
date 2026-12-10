@@ -1,7 +1,9 @@
 """Resolve provider credentials only for the freshly verified COA caller.
 
 This internal component is not an MCP tool or HTTP handler. Callers must never
-serialize its result or log it. It does not renew tokens or prove source access.
+serialize its result or log it. It does not prove source access. Near expiry it
+asks Secrets Manager to run the secret's configured rotation early, because
+GitLab tokens expire sooner than the shortest rotation schedule.
 """
 from dataclasses import dataclass, field
 import json
@@ -10,6 +12,10 @@ import time
 
 from auth.coa_identity import Principal, _nonempty
 from auth.link_completion import _secret_name, _valid_secret
+
+RENEW_WITHIN_S = 900
+# Stop asking a day after expiry, so a dead credential does not rotate on every request.
+RENEW_AFTER_EXPIRY_S = 86400
 
 
 @dataclass(frozen=True)
@@ -22,7 +28,7 @@ def _unique_object(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError('Duplicate credential field')
+            raise ValueError
         result[key] = value
     return result
 
@@ -42,20 +48,26 @@ class SourceCredentials:
         try:
             principal = self._verifier.verify(authorization)
             if not isinstance(principal, Principal) or not _nonempty(principal.issuer) or not _nonempty(principal.subject) or provider not in ('github', 'gitlab'):
-                raise ValueError('Invalid requester')
-            response = self._secrets.get_secret_value(SecretId=_secret_name(self._prefix, principal, provider))
+                raise ValueError
+            secret_id = _secret_name(self._prefix, principal, provider)
+            response = self._secrets.get_secret_value(SecretId=secret_id)
             raw = response['SecretString']
             if not isinstance(raw, str) or len(raw.encode('utf-8')) > 65536:
-                raise ValueError('Invalid credential')
+                raise ValueError
             data = json.loads(raw, object_pairs_hook=_unique_object)
             if not isinstance(data, dict) or data.get('issuer') != principal.issuer or data.get('subject') != principal.subject or data.get('provider') != provider:
-                raise ValueError('Invalid credential')
+                raise ValueError
             if type(data.get('provider_user_id')) is not int or data['provider_user_id'] <= 0 or not _valid_secret(data.get('access_token')) or not _valid_secret(data.get('refresh_token')):
-                raise ValueError('Invalid credential')
+                raise ValueError
             now = time.time()
             expiry = data.get('expires_at')
+            if type(expiry) is int and now - RENEW_AFTER_EXPIRY_S < expiry < now + RENEW_WITHIN_S:
+                try:
+                    self._secrets.rotate_secret(SecretId=secret_id)
+                except Exception:
+                    pass  # Usually a rotation already in progress; the schedule still runs.
             if type(expiry) is not int or not now < expiry <= now + 86400:
-                raise ValueError('Expired credential')
+                raise ValueError
             return SourceCredential(data['provider_user_id'], data['access_token'])
         except Exception:
             raise ValueError('Unable to resolve source credential') from None

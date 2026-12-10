@@ -86,7 +86,7 @@ index 73c4ddb..8d9a7dd 100644
      except Exception as e:
          logger.warning("jwt_extraction_failed", error=str(e), context_type=type(context).__name__)
 diff --git a/packages/context-manager/src/coa_serve/main.py b/packages/context-manager/src/coa_serve/main.py
-index ad7df5a..7b559ed 100644
+index f741f43..c5b42c2 100644
 --- a/packages/context-manager/src/coa_serve/main.py
 +++ b/packages/context-manager/src/coa_serve/main.py
 @@ -28,6 +28,7 @@ from coa_common.logging import setup_logging
@@ -105,7 +105,7 @@ index ad7df5a..7b559ed 100644
          config = await asyncio.to_thread(load_config)
  
          # The guardrail SSM parameters can change under a running container, so they
-@@ -1367,6 +1369,14 @@ async def invoke(payload: dict, context=None):
+@@ -1370,6 +1372,14 @@ async def invoke(payload: dict, context=None):
      request_id = payload.get("requestId") or str(uuid.uuid4())
  
      action = payload.get("action")
@@ -120,7 +120,7 @@ index ad7df5a..7b559ed 100644
      if action == "getRecentSession" and _session_metadata:
          user_id = resolve_user_id(payload, _jwt_user_id, _jwt_email)
          if not user_id:
-@@ -1378,6 +1388,9 @@ async def invoke(payload: dict, context=None):
+@@ -1381,6 +1391,9 @@ async def invoke(payload: dict, context=None):
              }
              return
          recent = await handle_get_recent_session(payload, request_id, user_id, _session_metadata, _session_manager)
@@ -130,7 +130,7 @@ index ad7df5a..7b559ed 100644
          if recent.get("messages"):
              vis = await _replay_visibility(payload, recent.get("namespace", ""), _jwt_user_id, _jwt_email, _jwt_groups)
              recent["messages"] = scrub_session_messages(recent["messages"], vis)
-@@ -1387,6 +1400,8 @@ async def invoke(payload: dict, context=None):
+@@ -1390,6 +1403,8 @@ async def invoke(payload: dict, context=None):
      if action == "getSessionHistory" and _session_manager:
          user_id = resolve_user_id(payload, _jwt_user_id, _jwt_email)
          history = await handle_get_session_history(payload, request_id, user_id, _session_manager, _session_metadata)
@@ -177,10 +177,10 @@ index 0ec1605..7c49192 100644
          metric_definitions: list[dict] | None = None
 diff --git a/packages/context-manager/src/coa_serve/private_sources.py b/packages/context-manager/src/coa_serve/private_sources.py
 new file mode 100644
-index 0000000..7b213bf
+index 0000000..50fe498
 --- /dev/null
 +++ b/packages/context-manager/src/coa_serve/private_sources.py
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,277 @@
 +"""Team Context private-source gate (team-context issue #73).
 +
 +With ``TEAM_CONTEXT_PRIVATE_SOURCES=1``, a document chunk reaches a model or a
@@ -220,6 +220,11 @@ index 0000000..7b213bf
 +# ponytail: fixed bounds; make them configurable once sandbox latency is measured (design Q3).
 +_TOTAL_TIMEOUT_S = 8
 +_CONCURRENCY = 8
++# Ask Secrets Manager to rotate a credential this close to expiry. GitLab tokens
++# last two hours, under the four-hour minimum rotation schedule (team-context S6).
++_RENEW_WITHIN_S = 900
++# Stop asking a day after expiry, so a dead credential does not rotate on every query.
++_RENEW_AFTER_EXPIRY_S = 86400
 +
 +# (issuer, subject) of the verified Team Context token for the current request.
 +_requester: ContextVar[tuple[str, str] | None] = ContextVar("team_context_requester", default=None)
@@ -270,7 +275,8 @@ index 0000000..7b213bf
 +    """Return the requester's unexpired provider access token."""
 +    issuer, subject = requester
 +    name = json.dumps([issuer, subject, provider], ensure_ascii=False, separators=(",", ":")).encode()
-+    raw = secrets.get_secret_value(SecretId=prefix + hashlib.sha256(name).hexdigest())["SecretString"]
++    secret_id = prefix + hashlib.sha256(name).hexdigest()
++    raw = secrets.get_secret_value(SecretId=secret_id)["SecretString"]
 +    if not isinstance(raw, str) or len(raw.encode("utf-8")) > 65536:
 +        raise ValueError("Invalid credential")
 +    data = json.loads(raw, object_pairs_hook=_unique_object)
@@ -284,9 +290,20 @@ index 0000000..7b213bf
 +        raise ValueError("Invalid credential")
 +    now = time.time()
 +    expiry = data.get("expires_at")
++    if type(expiry) is int and now - _RENEW_AFTER_EXPIRY_S < expiry < now + _RENEW_WITHIN_S:
++        _renew(secrets, secret_id)
 +    if type(expiry) is not int or not now < expiry <= now + 86400:
 +        raise ValueError("Expired credential")
 +    return data["access_token"]
++
++
++def _renew(secrets: Any, secret_id: str) -> None:
++    """Start the secret's configured rotation now; the role cannot name another function."""
++    try:
++        secrets.rotate_secret(SecretId=secret_id)
++    except Exception:
++        # Usually a rotation already in progress. The scheduled rotation still runs.
++        logger.info("team_context_credential_renewal_skipped")
 +
 +
 +class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -509,10 +526,10 @@ index f49e9c2..a662e31 100644
  def test_header_name_is_case_insensitive_and_mcp_client_is_accepted():
 diff --git a/packages/context-manager/tests/unit/test_team_context_private_sources.py b/packages/context-manager/tests/unit/test_team_context_private_sources.py
 new file mode 100644
-index 0000000..ea40065
+index 0000000..25ba632
 --- /dev/null
 +++ b/packages/context-manager/tests/unit/test_team_context_private_sources.py
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,429 @@
 +# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 +# SPDX-License-Identifier: Apache-2.0
 +"""Team Context: private document chunks reach a model or client only after a live source recheck."""
@@ -895,3 +912,50 @@ index 0000000..ea40065
 +    history = await collect({"action": "getSessionHistory", "sessionId": "s", "namespace": "demo", "requestId": "r"})
 +    assert recent == [{"sessionId": "s", "namespace": "demo", "messages": []}]
 +    assert history == [{"sessionId": "s", "messages": []}]
++
++
++def test_credential_near_expiry_is_still_used_and_rotation_starts(private):
++    now = time.time()
++    private.get_secret_value.side_effect = lambda SecretId: secret(expires_at=int(now) + 899)
++    with patch.object(private_sources.time, "time", return_value=now):
++        assert private_sources._credential(private, "tc/", (ISSUER, "alice"), "github") == "tok-github"
++    secret_id = private.get_secret_value.call_args.kwargs["SecretId"]
++    private.rotate_secret.assert_called_once_with(SecretId=secret_id)
++
++
++@pytest.mark.parametrize("offset", [-1, 0, -86399])
++def test_recently_expired_credential_is_refused_and_rotation_starts(private, offset):
++    now = time.time()
++    private.get_secret_value.side_effect = lambda SecretId: secret(expires_at=int(now) + offset)
++    with patch.object(private_sources.time, "time", return_value=int(now)), pytest.raises(ValueError, match="^Expired credential$"):
++        private_sources._credential(private, "tc/", (ISSUER, "alice"), "github")
++    private.rotate_secret.assert_called_once()
++
++
++@pytest.mark.parametrize("expires_at", [900, 3600, -86400, -100000])
++def test_fresh_or_long_dead_credentials_do_not_rotate(private, expires_at):
++    now = 1_000_000
++    private.get_secret_value.side_effect = lambda SecretId: secret(expires_at=now + expires_at)
++    with patch.object(private_sources.time, "time", return_value=now):
++        try:
++            private_sources._credential(private, "tc/", (ISSUER, "alice"), "github")
++        except ValueError:
++            pass
++    private.rotate_secret.assert_not_called()
++
++
++@pytest.mark.parametrize("changes", [{"subject": "mallory"}, {"provider": "gitlab"}, {"access_token": ""}, {"expires_at": "soon"}])
++def test_invalid_credentials_never_start_rotation(private, changes):
++    now = 1_000_000
++    private.get_secret_value.side_effect = lambda SecretId: secret(**{"expires_at": now + 10, **changes})
++    with patch.object(private_sources.time, "time", return_value=now), pytest.raises(ValueError):
++        private_sources._credential(private, "tc/", (ISSUER, "alice"), "github")
++    private.rotate_secret.assert_not_called()
++
++
++def test_failed_rotation_request_keeps_the_valid_token(private):
++    now = 1_000_000
++    private.get_secret_value.side_effect = lambda SecretId: secret(expires_at=now + 10)
++    private.rotate_secret.side_effect = RuntimeError("rotation already in progress")
++    with patch.object(private_sources.time, "time", return_value=now):
++        assert private_sources._credential(private, "tc/", (ISSUER, "alice"), "github") == "tok-github"
