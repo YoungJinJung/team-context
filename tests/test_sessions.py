@@ -196,3 +196,46 @@ def test_concurrent_requests_refresh_only_once():
         with ThreadPoolExecutor(max_workers=2) as pool:
             assert list(pool.map(lambda _: sessions.use(session, operation), range(2))) == ['new', 'new']
     refresh.assert_called_once_with('client', 'old-refresh')
+
+
+def test_refresh_lost_to_another_process_uses_stored_pair():
+    sessions = Sessions()
+    session, _ = sessions.start('client', 'http://127.0.0.1/callback')
+    stale = {'access_token': 'old', 'refresh_token': 'refresh-old', 'client_id': 'client'}
+    rotated = {'access_token': 'new', 'refresh_token': 'refresh-new', 'client_id': 'client'}
+    operation = Mock(side_effect=[unauthorized(), 'ok'])
+    with patch('auth.sessions.Authorization.exchange', return_value={}), patch('auth.sessions.vault.create', return_value='secret'), patch('auth.sessions.vault.read', side_effect=[stale, rotated]) as read, patch('auth.sessions.refresh', side_effect=OSError('reused')) as refresh, patch('auth.sessions.vault.replace') as replace:
+        sessions.complete(session, 'state', 'code')
+        assert sessions.use(session, operation) == 'ok'
+    refresh.assert_called_once_with('client', 'refresh-old')
+    assert [call.args for call in read.call_args_list] == [('secret',), ('secret',)]
+    assert [call.args for call in operation.call_args_list] == [('old',), ('new',)]
+    replace.assert_not_called()
+
+
+def test_refresh_failure_with_unusable_stored_pair_raises():
+    sessions = Sessions()
+    session, _ = sessions.start('client', 'http://127.0.0.1/callback')
+    stale = {'access_token': 'old', 'refresh_token': 'refresh-old', 'client_id': 'client'}
+    operation = Mock(side_effect=unauthorized())
+    with patch('auth.sessions.Authorization.exchange', return_value={}), patch('auth.sessions.vault.create', return_value='secret'), patch('auth.sessions.refresh', side_effect=OSError('reused')):
+        sessions.complete(session, 'state', 'code')
+        for current in [dict(stale), {'refresh_token': 'refresh-new'}, {'access_token': '', 'refresh_token': 'refresh-new'}]:
+            with patch('auth.sessions.vault.read', side_effect=[stale, current]):
+                with pytest.raises(OSError): sessions.use(session, operation)
+    assert operation.call_count == 3
+
+
+def test_failed_store_keeps_old_pair_for_recovery_retry():
+    # Linear returns the replacement again when the same refresh token is retried within 30 minutes.
+    sessions = Sessions()
+    session, _ = sessions.start('client', 'http://127.0.0.1/callback')
+    token = {'access_token': 'old', 'refresh_token': 'refresh-old', 'client_id': 'client'}
+    renewed = {'access_token': 'new', 'refresh_token': 'refresh-new'}
+    operation = Mock(side_effect=[unauthorized(), unauthorized(), 'ok'])
+    with patch('auth.sessions.Authorization.exchange', return_value={}), patch('auth.sessions.vault.create', return_value='secret'), patch('auth.sessions.vault.read', return_value=token), patch('auth.sessions.refresh', return_value=renewed) as refresh, patch('auth.sessions.vault.replace', side_effect=[OSError('failed'), None]) as replace:
+        sessions.complete(session, 'state', 'code')
+        with pytest.raises(OSError): sessions.use(session, operation)
+        assert sessions.use(session, operation) == 'ok'
+    assert [call.args for call in refresh.call_args_list] == [('client', 'refresh-old')] * 2
+    assert replace.call_count == 2

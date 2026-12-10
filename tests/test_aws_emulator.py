@@ -82,6 +82,37 @@ def test_search_returns_public_records_from_s3():
         db.delete_item(TableName='team-context-sync', Key={'connection_id': {'S': 'search:test'}})
 
 
+def test_second_process_uses_pair_rotated_by_first():
+    from unittest.mock import patch
+    from urllib.error import HTTPError
+    from urllib.parse import parse_qs, urlsplit
+    from auth.sessions import Sessions
+    first, second = Sessions(), Sessions()
+    cookie, url = first.start('public-client', 'http://127.0.0.1:8765/oauth/linear/callback')
+    with patch('auth.linear._token', return_value={'access_token': 'access-1', 'refresh_token': 'refresh-1'}):
+        first.complete(cookie, parse_qs(urlsplit(url).query)['state'][0], 'one-time-code')
+    valid = ['refresh-1']
+    def rotate(client_id, refresh_token):
+        if refresh_token != valid[0]:
+            raise ValueError('Invalid token response')
+        valid[0] = 'refresh-2'
+        return {'access_token': 'access-2', 'refresh_token': 'refresh-2'}
+    def call(token):
+        if token != 'access-2':
+            raise HTTPError('https://api.linear.app/graphql', 401, 'unauthorized', {}, None)
+        return 'ok'
+    def stale_call(token):
+        if token == 'access-1':
+            assert first.use(cookie, call) == 'ok'
+        return call(token)
+    try:
+        with patch('auth.sessions.refresh', side_effect=rotate) as renew:
+            assert second.use(cookie, stale_call) == 'ok'
+        assert [c.args for c in renew.call_args_list] == [('public-client', 'refresh-1')] * 2
+    finally:
+        first.disconnect(cookie)
+
+
 def test_disconnect_recovers_after_secret_already_deleted():
     from auth.sessions import Sessions
     from auth import session_store, vault
