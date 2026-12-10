@@ -50,9 +50,15 @@ S3 키만으로는 어느 문서 출처에서 온 청크인지 구분되지 않�
 
 ### S5. 요청자 본인의 연결로, 요청 하나 안에서만 확인한다
 
-확인 모듈은 Context Manager가 D4에서 검증한 사용자 토큰의 `iss`와 `sub`로 Secrets Manager의 제공자 자격 증명을 찾는다. 이름 규칙과 검사는 team-context의 `SourceCredentials`와 같고, COA 런타임은 team-context를 가져올 수 없어서 같은 로직을 패치 모듈로 옮긴다. 만료된 토큰은 갱신하지 않고 거절한다. 여러 프로세스가 refresh token을 안전하게 돌려쓰는 방법은 [issue #72](https://github.com/YoungJinJung/team-context/issues/72)에서 정한다.
+확인 모듈은 Context Manager가 D4에서 검증한 사용자 토큰의 `iss`와 `sub`로 Secrets Manager의 제공자 자격 증명을 찾는다. 이름 규칙과 검사는 team-context의 `SourceCredentials`와 같고, COA 런타임은 team-context를 가져올 수 없어서 같은 로직을 패치 모듈로 옮긴다. 만료된 토큰은 갱신하지 않고 거절하며, 갱신은 아래 S6의 회전 함수가 따로 맡는다.
 
 확인 결과는 요청 하나 안에서만 PR 단위로 기억하고, 요청이 끝나면 버린다. 요청 사이에 결과를 캐시하면 권한 회수나 PR 삭제가 캐시 수명만큼 늦게 반영되기 때문이다. 한 요청에서 확인하는 PR 수는 검색 상한(일반 질의 50개, `kbSearch` 100개)을 넘지 않고, 동시 호출 수와 전체 시간에 제한을 둔다. 제공자 오류, 시간 초과, 응답 형식 오류, 자격 증명 오류는 모두 그 청크를 빼는 쪽으로 처리한다. 청크를 뺀 뒤에도 남은 청크는 원래의 관련도 순서를 따른다.
+
+### S6. 갱신은 회전 함수 하나가 순서대로 한다
+
+자격 증명 갱신은 Secrets Manager 회전 함수(`auth/source_rotation.py`) 하나가 맡는다. 연결을 마칠 때 비밀마다 4시간 주기 회전을 켜고, 회전 함수는 현재 버전의 refresh token으로 새 토큰을 받아 같은 제공자 계정인지 확인한 뒤 대기 버전에 쓴다. Secrets Manager는 한 비밀에 회전을 하나씩만 돌리므로, 한 번만 쓸 수 있는 refresh token을 두 프로세스가 함께 쓰는 일이 없다. 단계가 다시 불려도 대기 버전이 있으면 갱신하지 않고, 읽는 쪽은 마지막 단계가 현재 버전을 옮길 때까지 이전 토큰을 쓴다.
+
+GitHub App의 client secret과 쓰기 권한은 회전 함수만 갖고, Context Manager는 읽기만 하며 만료된 토큰을 거절한다. GitHub 사용자 토큰은 8시간이라 4시간 주기로 충분하지만, GitLab 토큰은 2시간이라 회전 사이에 만료된다. 그래서 GitLab은 읽는 쪽이 만료를 보면 `RotateSecret`으로 회전을 앞당기게 하되, 회전 함수를 바꾸지 못하도록 `secretsmanager:RotationLambdaARN` 조건을 거는 것을 다음 단계로 둔다. 갱신 뒤 저장이 실패하면 refresh token을 되돌릴 수 없어 다시 연결해야 한다.
 
 ## Context Manager를 거치지 않는 경로
 

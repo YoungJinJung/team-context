@@ -308,3 +308,42 @@ def test_provider_token_just_before_expiry_is_stored(setup):
     with patch('auth.link_completion.time.time', side_effect=lambda: clock[0]), patch('auth.link_completion.open_url', side_effect=respond):
         assert service.complete('Bearer coa', 'github', 'state', 'nonce', 'code') == {'connected': True}
     assert json.loads(secrets.create_secret.call_args.kwargs['SecretString'])['expires_at'] == 1005
+
+
+def rotating(setup, arn='arn:aws:lambda:us-east-1:111122223333:function:rotate'):
+    _,verifier,attempts,secrets=setup
+    return LinkCompletion(verifier,attempts,secrets,'kms-key','team-context/links/','app-secret-id',arn),secrets
+
+
+def test_link_schedules_rotation_after_creating_the_secret(setup):
+    service,secrets=rotating(setup)
+    with patch('auth.link_completion.open_url',side_effect=[Response(json.dumps(TOKENS).encode()),Response(b'{"id":42}')]):
+        assert service.complete('Bearer coa','github','state','nonce','code')=={'connected':True}
+    name=_secret_name('team-context/links/',PRINCIPAL,'github')
+    assert [c[0] for c in secrets.method_calls if c[0] in ('create_secret','rotate_secret')]==['create_secret','rotate_secret']
+    secrets.rotate_secret.assert_called_once_with(SecretId=name,RotationLambdaARN='arn:aws:lambda:us-east-1:111122223333:function:rotate',
+        RotationRules={'ScheduleExpression':'rate(4 hours)'},RotateImmediately=False)
+    secrets.delete_secret.assert_not_called()
+
+
+def test_link_without_rotation_function_never_schedules(setup):
+    service,_,_,secrets=setup
+    with patch('auth.link_completion.open_url',side_effect=[Response(json.dumps(TOKENS).encode()),Response(b'{"id":42}')]):
+        service.complete('Bearer coa','github','state','nonce','code')
+    secrets.rotate_secret.assert_not_called()
+
+
+def test_failed_rotation_setup_removes_the_new_secret(setup):
+    service,secrets=rotating(setup)
+    secrets.rotate_secret.side_effect=ClientError({'Error':{'Code':'AccessDeniedException','Message':'no'}},'RotateSecret')
+    with patch('auth.link_completion.open_url',side_effect=[Response(json.dumps(TOKENS).encode()),Response(b'{"id":42}')]):
+        with pytest.raises(ValueError,match='^Unable to complete account link$'):
+            service.complete('Bearer coa','github','state','nonce','code')
+    secrets.delete_secret.assert_called_once_with(SecretId=_secret_name('team-context/links/',PRINCIPAL,'github'),ForceDeleteWithoutRecovery=True)
+
+
+@pytest.mark.parametrize('arn',['',7,'a'*256,'arn\n'])
+def test_invalid_rotation_function_rejected(setup,arn):
+    _,verifier,attempts,secrets=setup
+    with pytest.raises(ValueError,match='^Invalid link configuration$'):
+        LinkCompletion(verifier,attempts,secrets,'kms-key','team-context/links/','app-secret-id',arn)

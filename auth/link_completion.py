@@ -8,13 +8,9 @@ import urllib.request
 
 from auth.coa_identity import Principal, _nonempty
 from auth.link_attempts import ConsumedAttempt
-from auth.transport import open_url
+from auth.transport import open_url, valid_secret as _valid_secret
 
 MAX_RESPONSE = 65536
-
-
-def _valid_secret(value):
-    return isinstance(value, str) and 1 <= len(value) <= 16384 and value.isascii() and all(33 <= ord(c) <= 126 for c in value)
 
 
 def _secret_name(prefix, principal, provider):
@@ -33,8 +29,8 @@ def _read_response(request):
 class LinkCompletion:
     """Internal service; no route may return credentials or accept a principal argument."""
 
-    def __init__(self, verifier, attempts, secrets_manager, key_id, prefix, github_app_secret=None):
-        if not _nonempty(key_id) or not isinstance(prefix, str) or not re.fullmatch(r'[A-Za-z0-9/_+=.@-]{1,300}', prefix) or (github_app_secret is not None and not _nonempty(github_app_secret)):
+    def __init__(self, verifier, attempts, secrets_manager, key_id, prefix, github_app_secret=None, rotation_lambda_arn=None):
+        if not _nonempty(key_id) or not isinstance(prefix, str) or not re.fullmatch(r'[A-Za-z0-9/_+=.@-]{1,300}', prefix) or (github_app_secret is not None and not _nonempty(github_app_secret)) or (rotation_lambda_arn is not None and not _nonempty(rotation_lambda_arn)):
             raise ValueError('Invalid link configuration')
         self._verifier = verifier
         self._attempts = attempts
@@ -42,6 +38,7 @@ class LinkCompletion:
         self._key_id = key_id
         self._prefix = prefix
         self._github_app_secret = github_app_secret
+        self._rotation_lambda_arn = rotation_lambda_arn
 
     def _exchange(self, attempt, code):
         fields = {'grant_type': 'authorization_code', 'client_id': attempt.client_id,
@@ -95,8 +92,17 @@ class LinkCompletion:
                 raise ValueError('Invalid account link identity')
             if time.time() >= expires_at:
                 raise ValueError('Expired provider credential')
-            self._secrets.create_secret(Name=_secret_name(self._prefix, attempt.principal, provider),
-                SecretString=json.dumps(payload), KmsKeyId=self._key_id)
+            name = _secret_name(self._prefix, attempt.principal, provider)
+            self._secrets.create_secret(Name=name, SecretString=json.dumps(payload), KmsKeyId=self._key_id)
+            if self._rotation_lambda_arn is not None:
+                try:
+                    # Secrets Manager's shortest schedule; GitHub user tokens last eight hours.
+                    self._secrets.rotate_secret(SecretId=name, RotationLambdaARN=self._rotation_lambda_arn,
+                        RotationRules={'ScheduleExpression': 'rate(4 hours)'}, RotateImmediately=False)
+                except Exception:
+                    # A credential nobody refreshes would expire silently; remove it instead.
+                    self._secrets.delete_secret(SecretId=name, ForceDeleteWithoutRecovery=True)
+                    raise
         except Exception:
             raise ValueError('Unable to complete account link') from None
         return {'connected': True}
