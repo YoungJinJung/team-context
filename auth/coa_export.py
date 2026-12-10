@@ -49,18 +49,27 @@ def _document(record):
     return f"# {record['title']}\n\n{record['url']}\n\nUpdated: {record['updated_at']}\n\n{record['body']}\n".encode()
 
 
+def _prefix(provider, scope_id, bucket):
+    if provider not in FIELDS or not _id(scope_id) or not isinstance(bucket, str) or not BUCKET.fullmatch(bucket) or '..' in bucket:
+        raise ValueError('Invalid export target')
+    # The trailing slash keeps scope 12 from matching scope 123.
+    return f'team-context/v1/{provider}/{scope_id}/'
+
+
+def _existing(s3, bucket, prefix):
+    return {item['Key'] for page in s3.get_paginator('list_objects_v2').paginate(Bucket=bucket, Prefix=prefix) for item in page.get('Contents', [])}
+
+
 def export(provider, scope_id, bucket, documents=None):
     """Make the bucket's documents for one repository or project match its snapshot.
 
     The snapshot is read from the team-context store; the documents go to the COA
     bucket through ``documents``, by default S3 from the standard AWS credentials.
     """
-    if provider not in FIELDS or not _id(scope_id) or not isinstance(bucket, str) or not BUCKET.fullmatch(bucket) or '..' in bucket:
-        raise ValueError('Invalid export target')
+    prefix = _prefix(provider, scope_id, bucket)
     wanted = _records(provider, scope_id)
-    prefix = f'team-context/v1/{provider}/{scope_id}/'
     s3 = documents or boto3.client('s3')
-    existing = {item['Key'] for page in s3.get_paginator('list_objects_v2').paginate(Bucket=bucket, Prefix=prefix) for item in page.get('Contents', [])}
+    existing = _existing(s3, bucket, prefix)
     written = 0
     for key, record in wanted.items():
         if key not in existing:
@@ -73,9 +82,25 @@ def export(provider, scope_id, bucket, documents=None):
     return {'written': written, 'deleted': len(stale), 'documents': len(wanted)}
 
 
+def withdraw(provider, scope_id, bucket, documents=None):
+    """Delete every document of one repository or project without reading its snapshot.
+
+    Use it when access is revoked or the snapshot was removed. It does not
+    consult the provider, so a provider outage cannot trigger or block it.
+    """
+    prefix = _prefix(provider, scope_id, bucket)
+    s3 = documents or boto3.client('s3')
+    existing = sorted(_existing(s3, bucket, prefix))
+    for key in existing:
+        s3.delete_object(Bucket=bucket, Key=key)
+    return {'deleted': len(existing)}
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Export a private snapshot to the COA document source bucket.')
     parser.add_argument('provider', choices=sorted(FIELDS))
     parser.add_argument('scope_id', type=int)
     parser.add_argument('bucket')
-    print(json.dumps(export(**vars(parser.parse_args()))))
+    parser.add_argument('--withdraw', action='store_true', help='delete every exported document of this repository or project')
+    args = vars(parser.parse_args())
+    print(json.dumps((withdraw if args.pop('withdraw') else export)(**args)))

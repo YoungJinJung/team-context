@@ -691,3 +691,35 @@ def test_coa_export_rewrites_changed_pull_request_and_deletes_old_document():
         for key in keys():
             s3.delete_object(Bucket=bucket, Key=key)
         s3.delete_bucket(Bucket=bucket)
+
+
+def test_private_snapshot_removal_and_coa_withdrawal_touch_only_their_scope():
+    from auth import coa_export
+    from scripts import private_snapshots
+    initialize()
+    s3, _ = clients()
+    snapshots = {scope: f'private/github/{scope}.json' for scope in (888812, 8888123)}
+    for key in snapshots.values():
+        s3.put_object(Bucket='team-context-records', Key=key, Body=b'{}')
+    documents = 'team-context-coa-docs-test'
+    s3.create_bucket(Bucket=documents)
+    exported = [f'team-context/v1/github/{scope}/1/{"a" * 64}.md' for scope in snapshots]
+    for key in exported:
+        s3.put_object(Bucket=documents, Key=key, Body=b'# doc')
+    try:
+        # Fresh snapshots are inside any retention period, so prune leaves both.
+        private_snapshots.prune(1, 'github', confirm=True)
+        assert {888812, 8888123} <= set(private_snapshots.list_ids('github'))
+        private_snapshots.remove(888812, 'github')
+        remaining = set(private_snapshots.list_ids('github'))
+        assert 888812 not in remaining and 8888123 in remaining
+        # Withdrawal needs no snapshot, and scope 888812 must not match 8888123's prefix.
+        assert coa_export.withdraw('github', 888812, documents, documents=s3) == {'deleted': 1}
+        left = [item['Key'] for item in s3.list_objects_v2(Bucket=documents).get('Contents', [])]
+        assert left == [exported[1]]
+    finally:
+        for key in snapshots.values():
+            s3.delete_object(Bucket='team-context-records', Key=key)
+        for key in exported:
+            s3.delete_object(Bucket=documents, Key=key)
+        s3.delete_bucket(Bucket=documents)

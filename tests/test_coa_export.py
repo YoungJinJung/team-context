@@ -170,3 +170,52 @@ def test_documents_default_to_aws_s3_while_snapshot_comes_from_store():
     store.get_paginator.assert_not_called()
     documents.get_object.assert_not_called()
     assert documents.put_object.call_args.kwargs['Key'] == key('github', 42, 7, GITHUB)
+
+
+def test_withdraw_deletes_the_scope_documents_without_reading_the_snapshot():
+    existing = [key('github', 42, 7, GITHUB), key('github', 42, 8, {**GITHUB, 'number': 8})]
+    s3 = storage(None, existing)
+    with patch('auth.coa_export.clients') as clients, patch('auth.coa_export.boto3.client') as client:
+        assert coa_export.withdraw('github', 42, 'coa-docs', documents=s3) == {'deleted': 2}
+    clients.assert_not_called()
+    client.assert_not_called()
+    s3.get_object.assert_not_called()
+    s3.get_paginator.assert_called_once_with('list_objects_v2')
+    s3.get_paginator.return_value.paginate.assert_called_once_with(Bucket='coa-docs', Prefix='team-context/v1/github/42/')
+    assert s3.delete_object.call_args_list == [call(Bucket='coa-docs', Key=k) for k in sorted(existing)]
+    s3.put_object.assert_not_called()
+
+
+def test_withdraw_with_nothing_exported_deletes_nothing():
+    s3 = storage(None)
+    assert coa_export.withdraw('gitlab', 9, 'coa-docs', documents=s3) == {'deleted': 0}
+    s3.get_paginator.return_value.paginate.assert_called_once_with(Bucket='coa-docs', Prefix='team-context/v1/gitlab/9/')
+    s3.delete_object.assert_not_called()
+
+
+@pytest.mark.parametrize('provider,scope_id,bucket', [
+    ('linear', 42, 'coa-docs'), ('github', 0, 'coa-docs'), ('github', True, 'coa-docs'), ('github', '42', 'coa-docs'),
+    ('github', 10 ** 18, 'coa-docs'), ('github', 42, 'coa..docs'), ('github', 42, 'coa/docs'), ('github', 42, None),
+])
+def test_withdraw_rejects_invalid_target_before_storage(provider, scope_id, bucket):
+    with patch('auth.coa_export.boto3.client') as client:
+        with pytest.raises(ValueError, match='^Invalid export target$'):
+            coa_export.withdraw(provider, scope_id, bucket)
+    client.assert_not_called()
+
+
+def test_withdraw_defaults_to_aws_s3():
+    s3 = storage(None, [key('github', 42, 7, GITHUB)])
+    with patch('auth.coa_export.boto3.client', return_value=s3) as client:
+        assert coa_export.withdraw('github', 42, 'coa-docs') == {'deleted': 1}
+    client.assert_called_once_with('s3')
+
+
+def test_cli_withdraw_prints_count_and_never_reads_the_store(capsys):
+    import runpy
+    s3 = storage(None, [key('gitlab', 9, 3, GITLAB)])
+    with patch('sys.argv', ['coa_export', 'gitlab', '9', 'coa-docs', '--withdraw']), patch('storage.clients') as clients, patch('boto3.client', return_value=s3):
+        runpy.run_module('auth.coa_export', run_name='__main__')
+    clients.assert_not_called()
+    assert capsys.readouterr().out == '{"deleted": 1}\n'
+    s3.delete_object.assert_called_once_with(Bucket='coa-docs', Key=key('gitlab', 9, 3, GITLAB))
