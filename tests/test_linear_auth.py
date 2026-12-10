@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 import pytest
+from auth import linear
 from auth.linear import Authorization, refresh
 
 
@@ -87,3 +88,31 @@ def test_failed_exchange_cannot_be_replayed():
         with pytest.raises(OSError): auth.exchange(auth._state, 'code')
     with pytest.raises(ValueError, match='^Invalid or expired authorization$'):
         auth.exchange(auth._state, 'code')
+
+
+def test_revoke_posts_each_token_with_its_hint():
+    from urllib.parse import parse_qs
+    with patch('auth.linear.open_url') as send:
+        linear.revoke({'access_token': 'a', 'refresh_token': 'r', 'client_id': 'client'})
+    requests = [call.args[0] for call in send.call_args_list]
+    assert [(r.full_url, r.method, r.get_header('Content-type')) for r in requests] == [('https://api.linear.app/oauth/revoke', 'POST', 'application/x-www-form-urlencoded')] * 2
+    assert [parse_qs(r.data.decode()) for r in requests] == [{'token': ['a'], 'token_type_hint': ['access_token']}, {'token': ['r'], 'token_type_hint': ['refresh_token']}]
+
+
+def test_revoke_skips_missing_tokens_and_accepts_already_revoked():
+    from urllib.error import HTTPError
+    from urllib.parse import parse_qs
+    gone = HTTPError('https://api.linear.app/oauth/revoke', 400, 'already revoked', {}, None)
+    with patch('auth.linear.open_url', side_effect=gone) as send:
+        linear.revoke_tokens('https://example.test/revoke', {'access_token': 'a', 'refresh_token': ''}, {'client_id': 'c'})
+    assert [parse_qs(call.args[0].data.decode()) for call in send.call_args_list] == [{'client_id': ['c'], 'token': ['a'], 'token_type_hint': ['access_token']}]
+    for code in (401, 500):
+        with patch('auth.linear.open_url', side_effect=HTTPError('https://api.linear.app/oauth/revoke', code, 'no', {}, None)):
+            with pytest.raises(HTTPError): linear.revoke({'access_token': 'a', 'refresh_token': 'r'})
+
+
+def test_revoke_still_sends_refresh_token_without_access_token():
+    from urllib.parse import parse_qs
+    with patch('auth.linear.open_url') as send:
+        linear.revoke({'refresh_token': 'r'})
+    assert [parse_qs(call.args[0].data.decode()) for call in send.call_args_list] == [{'token': ['r'], 'token_type_hint': ['refresh_token']}]

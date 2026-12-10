@@ -20,10 +20,10 @@ from botocore.exceptions import BotoCoreError, ClientError
 ROOT = Path(__file__).parent
 for provider in PROVIDERS.values():
     if provider.id == "linear":
-        globals()[provider.session_name] = Sessions()
+        globals()[provider.session_name] = Sessions(revoke=importlib.import_module("auth.linear").revoke)
     else:
         module = importlib.import_module("auth." + provider.id.replace("-", "_"))
-        globals()[provider.session_name] = Sessions(module.Authorization, module.refresh, provider.namespace)
+        globals()[provider.session_name] = Sessions(module.Authorization, module.refresh, provider.namespace, getattr(module, "revoke", None))
 STORAGE_LOCK = threading.Lock()
 CALLBACK = "http://127.0.0.1:8765/oauth/linear/callback"
 TEAMS_CALLBACK = "http://127.0.0.1:8765/oauth/teams/callback"
@@ -103,8 +103,7 @@ class Handler(BaseHTTPRequestHandler):
         disconnect = self.path == f"/api/{provider.id}/disconnect"
         try:
             if disconnect:
-                sessions.disconnect(session)
-                return self.send(200, {"connected": False})
+                return self.send(200, {"connected": False, "revoked": sessions.disconnect(session) is True})
             if sessions.connected(session):
                 return self.send(409, {"error": "Disconnect the existing connection first."})
             client_id = os.environ.get(provider.client_env)

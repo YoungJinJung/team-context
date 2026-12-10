@@ -4,7 +4,7 @@ import hashlib
 import json
 import urllib.parse
 import urllib.request
-from auth.linear import Authorization as BaseAuthorization
+from auth.linear import Authorization as BaseAuthorization, revoke_tokens
 from auth.transport import open_url
 
 CALLBACK = 'http://127.0.0.1:8765/oauth/gitlab/callback'
@@ -22,6 +22,10 @@ class Authorization(BaseAuthorization):
 
 def refresh(client_id, refresh_token):
     return _token({'client_id': client_id, 'refresh_token': refresh_token, 'grant_type': 'refresh_token', 'redirect_uri': CALLBACK})
+
+
+def revoke(tokens):
+    revoke_tokens('https://gitlab.com/oauth/revoke', tokens, {'client_id': tokens['client_id']})
 
 
 def _token(fields):

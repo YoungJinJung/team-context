@@ -9,9 +9,10 @@ from auth import vault, session_store
 
 
 class Sessions:
-    def __init__(self, authorization=None, renew=None, namespace=None):
+    def __init__(self, authorization=None, renew=None, namespace=None, revoke=None):
         self._authorization = authorization
         self._renew = renew
+        self._revoke = revoke
         self._store_options = {'namespace': namespace} if namespace is not None else {}
         self._items = {}
         self._lock = threading.Lock()
@@ -48,8 +49,16 @@ class Sessions:
             secret_id = session_store.get(session, **self._store_options)
             if secret_id is None:
                 raise ValueError('No connection')
+            revoked = False
+            if self._revoke is not None:
+                try:
+                    self._revoke(vault.read(secret_id))
+                    revoked = True
+                except Exception:
+                    pass  # The local token is deleted regardless; an unrevoked grant lapses at the provider.
             vault.delete(secret_id)
             session_store.remove(session, **self._store_options)
+            return revoked
 
     def use(self, session, operation):
         with self._lock:

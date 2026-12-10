@@ -5,6 +5,7 @@ import json
 import secrets
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from auth.transport import open_url
@@ -49,3 +50,22 @@ def _token(fields):
     if not isinstance(tokens.get('access_token'), str) or not tokens['access_token'] or not isinstance(tokens.get('refresh_token'), str) or not tokens['refresh_token']:
         raise ValueError('Invalid token response')
     return tokens
+
+
+def revoke(tokens):
+    revoke_tokens('https://api.linear.app/oauth/revoke', tokens)
+
+
+def revoke_tokens(url, tokens, fields=None):
+    """Revoke each stored token. A 400 means the provider has nothing left to revoke for it."""
+    for kind in ('access_token', 'refresh_token'):
+        if not tokens.get(kind):
+            continue
+        data = urllib.parse.urlencode({**(fields or {}), 'token': tokens[kind], 'token_type_hint': kind}).encode()
+        request = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/x-www-form-urlencoded'}, method='POST')
+        try:
+            with open_url(request):
+                pass
+        except urllib.error.HTTPError as error:
+            if error.code != 400:
+                raise
