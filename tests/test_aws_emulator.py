@@ -395,6 +395,36 @@ def test_private_gitlab_snapshot_requires_current_requester_access():
         s3.delete_object(Bucket='team-context-records',Key=f'private/gitlab/{project_id}.json')
 
 
+def test_private_linear_snapshot_requires_current_requester_access():
+    from unittest.mock import patch
+    import uuid
+    from auth import linear_private
+    import storage
+    initialize()
+    team, issue_id = str(uuid.uuid4()), str(uuid.uuid4())
+    issue = {'id': issue_id, 'identifier': 'ENG-1', 'title': 'local linear phrase', 'url': 'https://linear.app/acme/issue/ENG-1/local', 'updatedAt': '2026-01-01', 'description': 'local body', 'team': {'id': team}}
+    state = {'allowed': True, 'title': issue['title']}
+    def provider(token, query, variables):
+        if token != 'allowed' or not state['allowed']:
+            return {'team': None, 'issues': {'nodes': []}}
+        if query == linear_private.CURRENT_QUERY:
+            return {'issues': {'nodes': [{**issue, 'title': state['title']}]}}
+        return {'team': {'id': team, 'issues': {'nodes': [issue], 'pageInfo': {'hasNextPage': False, 'endCursor': None}}}}
+    s3, _ = clients()
+    key = f'private/linear/{team}.json'
+    try:
+        with patch('auth.linear_private._query', side_effect=provider):
+            assert linear_private.collect('allowed', team) == 1
+            assert [r['id'] for r in linear_private.search('allowed', team, 'linear phrase')] == [issue_id]
+            with pytest.raises(ValueError, match='Team unavailable'): linear_private.search('other', team, 'linear phrase')
+            state['title'] = 'changed'
+            assert linear_private.search('allowed', team, 'linear phrase') == []
+        assert storage.search('local linear phrase') == []
+        assert json.loads(s3.get_object(Bucket='team-context-records', Key=key)['Body'].read())['visibility'] == 'private'
+    finally:
+        s3.delete_object(Bucket='team-context-records', Key=key)
+
+
 def test_failed_private_collection_preserves_previous_snapshot():
     from unittest.mock import patch
     from urllib.error import HTTPError

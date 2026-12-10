@@ -22,12 +22,12 @@ An experimental [COA runtime gateway restriction patch](docs/coa-runtime-lockdow
 | --- | --- | --- |
 | GitHub.com | Collect and search public pull requests. Use a GitHub App to collect private PRs and recheck the requester’s access and original content when searching. | Collect source files; automatically synchronize deletions and permission changes. |
 | GitLab.com | Collect and search public merge requests. Use OAuth to collect private merge requests and recheck the requester's access and the original content when searching. | Collect source files; automatically synchronize deletions and permission changes. |
-| Linear | Connect with OAuth and preview teams and issues. | Store or synchronize issues. |
+| Linear | Connect with OAuth, preview teams and issues, and collect a selected team's issues privately. Search rechecks the requester's team access and each matching issue. | Automatically synchronize deletions and permission changes. |
 | Microsoft Teams | Connect with Microsoft Entra OAuth and preview teams and channels (up to 10 pages per request). Optionally preview messages from a selected standard channel. | Synchronize channel messages and replies, or collect chats. |
 | Jira and Confluence | Connect with Atlassian OAuth and preview accessible sites and granted product scopes. | Collect or synchronize tickets and documents. |
 | GitHub Enterprise and self-hosted GitLab | Planned. | Trusted host configuration and connector support. |
 
-Public search rechecks each matching original anonymously before returning it. Private GitHub and GitLab search check the repository or project and each matching PR or MR with the current user's token. These checks can add latency and API calls; they cannot prevent a source from changing immediately after verification. Stored private snapshots are not automatically deleted when access is revoked. This local approach is not a production authorization boundary.
+Public search rechecks each matching original anonymously before returning it. Private GitHub, GitLab and Linear search check the repository, project or team and each matching PR, MR or issue with the current user's token. These checks can add latency and API calls; they cannot prevent a source from changing immediately after verification. Stored private snapshots are not automatically deleted when access is revoked. This local approach is not a production authorization boundary.
 
 Each public collector reads up to 100 pages and fails if the final page is full. Explicit cleanup checks for 404/410 responses before deleting inaccessible local public records; it is not automatic. Source counts reflect the last collection, not live counts.
 
@@ -82,7 +82,7 @@ The prototype does not ask users to paste personal access tokens. OAuth sessions
 | --- | --- | --- |
 | GitLab.com | Register a non-confidential OAuth app with `read_api` and callback `http://127.0.0.1:8765/oauth/gitlab/callback`. Set `GITLAB_CLIENT_ID`. | Private MR preview, collection, and requester-checked search. |
 | GitHub.com | Install a GitHub App with read access to pull requests and callback `http://127.0.0.1:8765/oauth/github/callback`. Set `GITHUB_CLIENT_ID` and `GITHUB_APP_SECRET_ID`. | Private PR preview, collection, and requester-checked search. The app client secret is stored server-side; it is not a personal access token. |
-| Linear | Register an OAuth app with callback `http://127.0.0.1:8765/oauth/linear/callback`. Set `LINEAR_CLIENT_ID`. | Team and issue preview. |
+| Linear | Register an OAuth app with callback `http://127.0.0.1:8765/oauth/linear/callback`. Set `LINEAR_CLIENT_ID`. | Team and issue preview, private issue collection and search. |
 | Microsoft Teams | Register an Entra public client with delegated `Team.ReadBasic.All`, `Channel.ReadBasic.All`, and `offline_access`. Set `TEAMS_CLIENT_ID` and register `http://127.0.0.1:8765/oauth/teams/callback` in the app manifest. | Team and channel preview; organization policies may require administrator consent. |
 | Jira and Confluence | Register an Atlassian OAuth 2.0 (3LO) app with `read:jira-work`, `read:confluence-content.summary`, and `offline_access`. Set `ATLASSIAN_CLIENT_ID` and the Secrets Manager reference `ATLASSIAN_APP_SECRET_ID` for an app client secret, and use callback `http://127.0.0.1:8765/oauth/atlassian/callback`. | Site and granted scope preview only; site access does not guarantee access to individual documents or tickets. |
 
@@ -101,6 +101,10 @@ This fake secret cannot authenticate with GitHub. Provider tokens refresh after 
 ## Private snapshots
 
 GitHub private PR snapshots use a separate local S3 key space keyed by immutable repository ID. Collection checks the current user’s repository access, reads up to ten data pages plus an empty confirmation page, and commits a snapshot only after the full read succeeds. Search rechecks the requester’s repository access and every matching original PR. Snapshots larger than 2 MiB are rejected. These local snapshots are not automatically cleaned up.
+
+### Linear snapshots
+
+Private Linear snapshots are stored at `private/linear/<team ID>.json`. A collection checks that the requester can read the selected team, follows Linear's cursor for up to ten pages of 100 issues, and writes the snapshot only when the last page reports no further page. It keeps each issue's ID, identifier, title, description, URL and update time, and rejects an issue whose team or `linear.app` URL does not match. Search first checks the requester's team access, then asks Linear for the matching issues filtered by that team in batches of 50. An issue that was deleted, moved, hidden from the requester or edited since collection is not returned until the team is collected again. The snapshot script does not manage Linear snapshots yet.
 
 ### GitLab snapshots
 
