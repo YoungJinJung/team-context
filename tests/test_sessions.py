@@ -239,3 +239,19 @@ def test_failed_store_keeps_old_pair_for_recovery_retry():
         assert sessions.use(session, operation) == 'ok'
     assert [call.args for call in refresh.call_args_list] == [('client', 'refresh-old')] * 2
     assert replace.call_count == 2
+
+
+def test_prune_expired_deletes_secret_before_reference():
+    from auth.sessions import prune_expired
+    events = []
+    with patch('auth.sessions.time.time', return_value=500), patch('auth.sessions.session_store.expired', return_value=iter([('k1', 's1'), ('k2', 's2')])) as expired, patch('auth.sessions.vault.delete', side_effect=lambda s: events.append(('secret', s))), patch('auth.sessions.session_store.drop', side_effect=lambda k: events.append(('reference', k))):
+        assert prune_expired() == 2
+    expired.assert_called_once_with(500)
+    assert events == [('secret', 's1'), ('reference', 'k1'), ('secret', 's2'), ('reference', 'k2')]
+
+
+def test_prune_keeps_reference_when_secret_delete_fails():
+    from auth.sessions import prune_expired
+    with patch('auth.sessions.session_store.expired', return_value=iter([('k1', 's1')])), patch('auth.sessions.vault.delete', side_effect=OSError('down')), patch('auth.sessions.session_store.drop') as drop:
+        with pytest.raises(OSError): prune_expired()
+    drop.assert_not_called()
