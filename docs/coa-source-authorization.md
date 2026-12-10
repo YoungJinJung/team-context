@@ -58,7 +58,9 @@ S3 키만으로는 어느 문서 출처에서 온 청크인지 구분되지 않�
 
 자격 증명 갱신은 Secrets Manager 회전 함수(`auth/source_rotation.py`) 하나가 맡는다. 연결을 마칠 때 비밀마다 4시간 주기 회전을 켜고, 회전 함수는 현재 버전의 refresh token으로 새 토큰을 받아 같은 제공자 계정인지 확인한 뒤 대기 버전에 쓴다. Secrets Manager는 한 비밀에 회전을 하나씩만 돌리므로, 한 번만 쓸 수 있는 refresh token을 두 프로세스가 함께 쓰는 일이 없다. 단계가 다시 불려도 대기 버전이 있으면 갱신하지 않고, 읽는 쪽은 마지막 단계가 현재 버전을 옮길 때까지 이전 토큰을 쓴다.
 
-GitHub App의 client secret과 쓰기 권한은 회전 함수만 갖고, Context Manager는 읽기만 하며 만료된 토큰을 거절한다. GitHub 사용자 토큰은 8시간이라 4시간 주기로 충분하지만, GitLab 토큰은 2시간이라 회전 사이에 만료된다. 그래서 GitLab은 읽는 쪽이 만료를 보면 `RotateSecret`으로 회전을 앞당기게 하되, 회전 함수를 바꾸지 못하도록 `secretsmanager:RotationLambdaARN` 조건을 거는 것을 다음 단계로 둔다. 갱신 뒤 저장이 실패하면 refresh token을 되돌릴 수 없어 다시 연결해야 한다.
+GitHub App의 client secret과 쓰기 권한은 회전 함수만 갖는다. GitHub 사용자 토큰은 8시간이라 4시간 주기로 충분하지만, GitLab 토큰은 2시간이라 회전 사이에 만료된다. 그래서 읽는 쪽은 만료 15분 전부터 만료 뒤 하루까지 `RotateSecret`을 불러 회전을 앞당기고, 실패해도 무시한 채 만료된 토큰은 그대로 거절한다. 런타임 역할은 요청에 `secretsmanager:RotationLambdaARN`이 없을 때만 회전을 시작할 수 있어 회전 함수를 바꾸지 못한다.
+
+`RotateSecret`은 호출자에게 회전 함수 호출 권한도 요구한다. 그래서 CDK 패치는 `team_context_rotation_function_arn`이 주어질 때만 그 함수의 호출 권한과 회전 권한을 함께 주고, 함수 호출 Deny에서도 그 함수를 뺀다. 값이 없으면 회전을 앞당기지 않고 4시간 주기만 남는다. 런타임이 회전 함수를 직접 불러도 대기 버전이 있는 회전의 단계만 진행할 뿐이다. 갱신 뒤 저장이 실패하면 refresh token을 되돌릴 수 없어 다시 연결해야 하고, 실제 AWS에서 앞당긴 회전은 아직 확인하지 않았다.
 
 ## Context Manager를 거치지 않는 경로
 

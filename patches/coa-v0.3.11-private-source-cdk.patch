@@ -40,10 +40,10 @@ index d1fa6b2..7099120 100644
        memory.grantRead(runtime);
 diff --git a/infra/lib/stacks/services/team-context-private-sources.ts b/infra/lib/stacks/services/team-context-private-sources.ts
 new file mode 100644
-index 0000000..35b9890
+index 0000000..55af8b5
 --- /dev/null
 +++ b/infra/lib/stacks/services/team-context-private-sources.ts
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,142 @@
 +// Team Context: deployment-wide private-source mode for the Context Manager (team-context #73).
 +import * as ec2 from "aws-cdk-lib/aws-ec2";
 +import * as iam from "aws-cdk-lib/aws-iam";
@@ -67,6 +67,7 @@ index 0000000..35b9890
 +  "redshift-serverless:*",
 +  "s3:*",
 +];
++const ROTATION_FUNCTION = /^arn:(aws(?:-[a-z]+)*):lambda:([a-z0-9-]+):([0-9]{12}):function:[A-Za-z0-9_-]{1,64}$/;
 +const KMS_KEY = /^arn:(aws(?:-[a-z]+)*):kms:([a-z0-9-]+):([0-9]{12}):key\/(?:mrk-[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 +
 +export interface TeamContextPrivateSources {
@@ -83,7 +84,8 @@ index 0000000..35b9890
 +
 +/**
 + * Read `team_context_private_sources` and, when it is on, the Team Context
-+ * document source, the source-credential secret prefix and its KMS key.
++ * document source, the source-credential secret prefix and its KMS key, and
++ * optionally the team-context rotation function the runtime may start early.
 + * Synthesis fails rather than deploying a half-configured private mode.
 + */
 +export function teamContextPrivateSources(scope: IConstruct, resourcePrefix: string): TeamContextPrivateSources {
@@ -98,6 +100,7 @@ index 0000000..35b9890
 +  const docSourceId = node.tryGetContext("team_context_doc_source_id");
 +  const credentialPrefix = node.tryGetContext("team_context_credential_prefix");
 +  const kmsKeyArn = node.tryGetContext("team_context_credential_kms_key_arn");
++  const rotationFunctionArn = node.tryGetContext("team_context_rotation_function_arn");
 +  if (typeof docSourceId !== "string" || !DOC_SOURCE_ID.test(docSourceId)) {
 +    throw new Error("team_context_doc_source_id must be a COA document source ID");
 +  }
@@ -117,6 +120,11 @@ index 0000000..35b9890
 +    throw new Error("team_context_credential_kms_key_arn must be a KMS key in this account and region");
 +  }
 +  const partition = key[1];
++  const rotation = rotationFunctionArn !== undefined;
++  const fn = typeof rotationFunctionArn === "string" ? ROTATION_FUNCTION.exec(rotationFunctionArn) : null;
++  if (rotation && (!fn || fn[1] !== partition || fn[2] !== region || fn[3] !== account)) {
++    throw new Error("team_context_rotation_function_arn must be an unqualified Lambda function in this account and region");
++  }
 +  return {
 +    environment: {
 +      TEAM_CONTEXT_PRIVATE_SOURCES: "1",
@@ -129,6 +137,23 @@ index 0000000..35b9890
 +        actions: ["secretsmanager:GetSecretValue"],
 +        resources: [`arn:${partition}:secretsmanager:${region}:${account}:secret:${credentialPrefix}*`],
 +      }));
++      if (rotation) {
++        // The gate starts a rotation early near expiry: GitLab tokens expire sooner than
++        // the shortest rotation schedule. With no RotationLambdaARN in the request, only
++        // the function already configured on the secret runs. RotateSecret also checks
++        // that the caller may invoke that function.
++        runtime.grantPrincipal.addToPrincipalPolicy(new iam.PolicyStatement({
++          sid: "RotateTeamContextSourceCredentials",
++          actions: ["secretsmanager:RotateSecret"],
++          resources: [`arn:${partition}:secretsmanager:${region}:${account}:secret:${credentialPrefix}*`],
++          conditions: { Null: { "secretsmanager:RotationLambdaARN": "true" } },
++        }));
++        runtime.grantPrincipal.addToPrincipalPolicy(new iam.PolicyStatement({
++          sid: "InvokeTeamContextRotation",
++          actions: ["lambda:InvokeFunction"],
++          resources: [rotationFunctionArn],
++        }));
++      }
 +      runtime.grantPrincipal.addToPrincipalPolicy(new iam.PolicyStatement({
 +        sid: "DecryptTeamContextSourceCredentials",
 +        actions: ["kms:Decrypt"],
@@ -148,7 +173,7 @@ index 0000000..35b9890
 +        sid: "DenyTeamContextOtherFunctions",
 +        effect: iam.Effect.DENY,
 +        actions: ["lambda:InvokeFunction"],
-+        notResources: [vectorProxy.functionArn, `${vectorProxy.functionArn}:*`],
++        notResources: [vectorProxy.functionArn, `${vectorProxy.functionArn}:*`, ...(rotation ? [rotationFunctionArn] : [])],
 +      }));
 +      // The VKG service and JDBC databases have no IAM check, so close their
 +      // ports: HTTPS reaches VPC endpoints, the provider APIs and nothing else.
@@ -162,10 +187,10 @@ index 0000000..35b9890
 +  };
 +}
 diff --git a/infra/test/services/serve-stack.test.ts b/infra/test/services/serve-stack.test.ts
-index 32c5e7d..014ec07 100644
+index 32c5e7d..06cab68 100644
 --- a/infra/test/services/serve-stack.test.ts
 +++ b/infra/test/services/serve-stack.test.ts
-@@ -1288,3 +1288,126 @@ describe("ServeStack - RDF_SPARQL graph sources", () => {
+@@ -1288,3 +1288,153 @@ describe("ServeStack - RDF_SPARQL graph sources", () => {
      });
    });
  });
@@ -203,6 +228,7 @@ index 32c5e7d..014ec07 100644
 +      Action: "secretsmanager:GetSecretValue",
 +      Resource: "arn:aws:secretsmanager:us-east-1:123456789012:secret:team-context/credentials/*",
 +    });
++    expect(all.filter((s: any) => /Rotat/.test(s.Sid ?? ""))).toEqual([]);
 +    expect(all.find((s: any) => s.Sid === "DecryptTeamContextSourceCredentials")).toEqual({
 +      Sid: "DecryptTeamContextSourceCredentials",
 +      Effect: "Allow",
@@ -210,6 +236,26 @@ index 32c5e7d..014ec07 100644
 +      Resource: KEY,
 +      Condition: { StringEquals: { "kms:ViaService": "secretsmanager.us-east-1.amazonaws.com" } },
 +    });
++  });
++
++  const ROTATION = "arn:aws:lambda:us-east-1:123456789012:function:team-context-rotation";
++
++  it("lets the runtime start only the configured rotation early", () => {
++    const all = statements(createStack({ ...PRIVATE, team_context_rotation_function_arn: ROTATION }));
++    expect(all.find((s: any) => s.Sid === "RotateTeamContextSourceCredentials")).toEqual({
++      Sid: "RotateTeamContextSourceCredentials",
++      Effect: "Allow",
++      Action: "secretsmanager:RotateSecret",
++      Resource: "arn:aws:secretsmanager:us-east-1:123456789012:secret:team-context/credentials/*",
++      Condition: { Null: { "secretsmanager:RotationLambdaARN": "true" } },
++    });
++    expect(all.find((s: any) => s.Sid === "InvokeTeamContextRotation")).toEqual({
++      Sid: "InvokeTeamContextRotation",
++      Effect: "Allow",
++      Action: "lambda:InvokeFunction",
++      Resource: ROTATION,
++    });
++    expect(all.find((s: any) => s.Sid === "DenyTeamContextOtherFunctions").NotResource).toContainEqual(ROTATION);
 +  });
 +
 +  const runtimeEgress = (template: Template) =>
@@ -285,6 +331,12 @@ index 32c5e7d..014ec07 100644
 +    [{ team_context_credential_prefix: "/" }, /team_context_credential_prefix/],
 +    [{ team_context_credential_prefix: `${DEFAULT_RESOURCE_PREFIX}-team-context/` }, /team_context_credential_prefix/],
 +    [{ team_context_credential_kms_key_arn: undefined }, /team_context_credential_kms_key_arn/],
++    [{ team_context_rotation_function_arn: "" }, /team_context_rotation_function_arn/],
++    [{ team_context_rotation_function_arn: 7 }, /team_context_rotation_function_arn/],
++    [{ team_context_rotation_function_arn: `${ROTATION}:live` }, /team_context_rotation_function_arn/],
++    [{ team_context_rotation_function_arn: ROTATION.replace("123456789012", "210987654321") }, /team_context_rotation_function_arn/],
++    [{ team_context_rotation_function_arn: ROTATION.replace("us-east-1", "us-west-2") }, /team_context_rotation_function_arn/],
++    [{ team_context_rotation_function_arn: ROTATION.replace("arn:aws:", "arn:aws-cn:") }, /team_context_rotation_function_arn/],
 +    [{ team_context_credential_kms_key_arn: KEY.replace("123456789012", "210987654321") }, /team_context_credential_kms_key_arn/],
 +    [{ team_context_credential_kms_key_arn: KEY.replace("us-east-1", "us-west-2") }, /team_context_credential_kms_key_arn/],
 +    [{ team_context_credential_kms_key_arn: "arn:aws:kms:us-east-1:123456789012:alias/team-context" }, /team_context_credential_kms_key_arn/],
