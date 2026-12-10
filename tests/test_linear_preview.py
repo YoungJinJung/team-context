@@ -35,16 +35,36 @@ def test_issue_query_targets_selected_team():
 @pytest.mark.parametrize('team', ['', 'bad', '../x', None, 1, TEAM.upper()])
 def test_invalid_team_rejected_before_network(team):
     with patch('auth.linear_preview.open_url') as urlopen:
-        with pytest.raises(ValueError, match='Invalid team ID'): preview.issues('token', team)
+        with pytest.raises(ValueError, match='^Invalid team ID$'): preview.issues('token', team)
         urlopen.assert_not_called()
 
 
 @pytest.mark.parametrize('data', [{'errors': [{'message': 'denied'}], 'data': {'teams': {'nodes': []}}}, {}, {'data': None}])
 def test_graphql_errors_fail_closed(data):
     with patch('auth.linear_preview.open_url', return_value=Response(json.dumps(data).encode())):
-        with pytest.raises(ValueError, match='Linear query failed'): preview.teams('token')
+        with pytest.raises(ValueError, match='^Linear query failed$'): preview.teams('token')
 
 
 def test_missing_team_fails_closed():
     with patch('auth.linear_preview.open_url', return_value=Response(b'{"data":{"team":null}}')):
-        with pytest.raises(ValueError, match='Team unavailable'): preview.issues('token', TEAM)
+        with pytest.raises(ValueError, match='^Team unavailable$'): preview.issues('token', TEAM)
+
+
+def test_oversized_or_non_object_response_fails_closed():
+    with patch('auth.linear_preview.MAX_BYTES', 3), patch('auth.linear_preview.open_url', return_value=Response(b'1234')):
+        with pytest.raises(ValueError, match='^Linear response too large$'): preview.teams('token')
+    with patch('auth.linear_preview.MAX_BYTES', 4), patch('auth.linear_preview.open_url', return_value=Response(b'[{}]')):
+        with pytest.raises(ValueError, match='^Linear query failed$'): preview.teams('token')
+
+
+def test_valid_team_id_returns_canonical_value():
+    assert preview.valid_team_id(TEAM) == TEAM
+
+
+def test_response_read_is_bounded():
+    from unittest.mock import MagicMock
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = b'{"data":{"teams":{"nodes":[]}}}'
+    with patch('auth.linear_preview.open_url', return_value=response):
+        assert preview.teams('token') == []
+    response.__enter__.return_value.read.assert_called_once_with(preview.MAX_BYTES + 1)
