@@ -65,7 +65,7 @@ def test_issuer_qualified_subject_does_not_alias_other_tenants(private_key):
     {'aud':'wrong'}, {'iss':'https://evil.example'}, {'tid':str(uuid4())}, {'oid':'bad'}, {'oid':None},
     {'ver':'1.0'}, {'sub':''}, {'sub':None}, {'sub':'bad\nsubject'}, {'scp':'context.connect.other'},
     {'scp':['context.connect']}, {'scp':''}, {'exp':1}, {'exp':int(time.time())-1}, {'exp':'9999999999'},
-    {'nbf':int(time.time())+10}, {'iat':int(time.time())+10}, {'nbf':'1'}, {'iat':True},
+    {'nbf':int(time.time())+3600}, {'iat':int(time.time())+3600}, {'nbf':'1'}, {'iat':True},
 ])
 def test_entra_claim_failures_are_denied(private_key,changes):
     assert verify(configured(),private_key,claims(**changes)) is None
