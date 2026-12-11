@@ -13,7 +13,7 @@ import connectors
 from storage import persist, search, remove_public_source, cleanup_unavailable, list_public_sources
 from auth.sessions import Sessions, prune_expired
 from auth.providers import PROVIDERS
-from auth import atlassian_preview, github_private, linear_private
+from auth import atlassian_preview, github_private, linear_private, teams_private
 from auth import linear_preview, teams, teams_preview, gitlab, gitlab_preview, gitlab_private, github, github_preview
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -232,6 +232,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "Teams preview unavailable"})
             except (OSError, BotoCoreError, ClientError, KeyError, TypeError):
                 return self.send(502, {"error": "Unable to load Teams data"})
+        if parsed.path == "/api/teams/private/search":
+            if self.headers.get("Host") != "127.0.0.1:8765":
+                return self.send(403, {"error": "Invalid host"})
+            if not teams.messages_enabled():
+                return self.send(404, {"error": "Teams message preview disabled"})
+            params = urllib.parse.parse_qs(parsed.query)
+            team, channel, query = (params.get(key, [""])[0] for key in ("team", "channel", "q"))
+            try:
+                result = TEAMS_SESSIONS.use(self.cookie("team_context_teams_session"), lambda token: teams_private.search(token, team, channel, query))
+                return self.send(200, {"items": result})
+            except ValueError:
+                return self.send(400, {"error": "Private search unavailable"})
+            except (OSError, BotoCoreError, ClientError, KeyError, TypeError):
+                return self.send(502, {"error": "Unable to search private data"})
         if parsed.path == "/api/sources":
             if self.headers.get("Host") != "127.0.0.1:8765":
                 return self.send(403, {"error": "Invalid host"})
@@ -317,6 +331,25 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Invalid team")
                 with STORAGE_LOCK:
                     count = SESSIONS.use(self.cookie(), lambda token: linear_private.collect(token, payload["team"]))
+                return self.send(200, {"count": count})
+            except ValueError:
+                return self.send(400, {"error": "Private collection unavailable"})
+            except (OSError, BotoCoreError, ClientError, KeyError, TypeError):
+                return self.send(502, {"error": "Unable to collect private data"})
+        if self.path == "/api/teams/private/collect":
+            if self.headers.get("Host") != "127.0.0.1:8765" or self.headers.get("Origin") != "http://127.0.0.1:8765":
+                return self.send(403, {"error": "Invalid origin"})
+            if not teams.messages_enabled():
+                return self.send(404, {"error": "Teams message preview disabled"})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 4096:
+                    raise ValueError("Invalid request size")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict) or not isinstance(payload.get("team"), str) or not isinstance(payload.get("channel"), str):
+                    raise ValueError("Invalid channel")
+                with STORAGE_LOCK:
+                    count = TEAMS_SESSIONS.use(self.cookie("team_context_teams_session"), lambda token: teams_private.collect(token, payload["team"], payload["channel"]))
                 return self.send(200, {"count": count})
             except ValueError:
                 return self.send(400, {"error": "Private collection unavailable"})

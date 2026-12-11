@@ -11,10 +11,16 @@ from auth.transport import open_url
 GRAPH = 'https://graph.microsoft.com/v1.0/'
 
 
+MAX_BYTES = 2 * 1024 * 1024
+
+
 def _request(token, url):
     headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/json'}
     with open_url(urllib.request.Request(url, headers=headers)) as response:
-        return json.load(response)
+        body = response.read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        raise ValueError('Graph response too large')
+    return json.loads(body)
 
 
 def _get(token, path, *, include_membership=False):
@@ -72,7 +78,8 @@ class _MessageText(HTMLParser):
         self.parts.append(data)
 
 
-def messages(token, team_id, channel_id):
+def standard_channel_url(token, team_id, channel_id):
+    """Return the Graph URL of a channel the requester can read, only if it is a standard channel."""
     path = _team_path(team_id)
     if not isinstance(channel_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9:_@.-]{0,255}', channel_id):
         raise ValueError('Invalid channel ID')
@@ -80,7 +87,24 @@ def messages(token, team_id, channel_id):
     channel = _request(token, url + '?$select=id,membershipType')
     if not isinstance(channel, dict) or channel.get('id') != channel_id or channel.get('membershipType') != 'standard':
         raise ValueError('Standard channel required')
+    return url
 
+
+def text(body):
+    """Plain text of a Graph item body, or ValueError when it is not html or text."""
+    if not isinstance(body, dict) or not isinstance(body.get('content'), str) or body.get('contentType') not in ('html', 'text'):
+        raise ValueError('Invalid Graph message body')
+    content = body['content']
+    if body['contentType'] == 'html':
+        parser = _MessageText()
+        parser.feed(content)
+        parser.close()
+        content = ' '.join(parser.parts)
+    return content.strip()[:2000]
+
+
+def messages(token, team_id, channel_id):
+    url = standard_channel_url(token, team_id, channel_id)
     data = _request(token, url + '/messages?$top=20')
     if not isinstance(data, dict) or not isinstance(data.get('value'), list):
         raise ValueError('Invalid Graph response')
@@ -90,17 +114,7 @@ def messages(token, team_id, channel_id):
             raise ValueError('Invalid Graph message')
         if message.get('messageType') != 'message' or message.get('deletedDateTime') is not None:
             continue
-        body = message['body']
-        text = body['content']
-        content_type = body['contentType']
-        if not isinstance(text, str) or content_type not in ('html', 'text'):
-            raise ValueError('Invalid Graph message body')
-        if content_type == 'html':
-            parser = _MessageText()
-            parser.feed(text)
-            parser.close()
-            text = ' '.join(parser.parts)
-        text = text.strip()[:2000]
-        if text:
-            items.append({'text': text})
+        value = text(message.get('body'))
+        if value:
+            items.append({'text': value})
     return items
