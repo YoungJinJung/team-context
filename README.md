@@ -23,11 +23,11 @@ An experimental [COA runtime gateway restriction patch](docs/coa-runtime-lockdow
 | GitHub.com | Collect and search public pull requests. Use a GitHub App to collect private PRs and recheck the requester’s access and original content when searching. | Collect source files; automatically synchronize deletions and permission changes. |
 | GitLab.com | Collect and search public merge requests. Use OAuth to collect private merge requests and recheck the requester's access and the original content when searching. | Collect source files; automatically synchronize deletions and permission changes. |
 | Linear | Connect with OAuth, preview teams and issues, and collect a selected team's issues privately. Search rechecks the requester's team access and each matching issue. | Automatically synchronize deletions and permission changes. |
-| Microsoft Teams | Connect with Microsoft Entra OAuth and preview teams and channels (up to 10 pages per request). Optionally preview messages from a selected standard channel. | Synchronize channel messages and replies, or collect chats. |
+| Microsoft Teams | Connect with Microsoft Entra OAuth and preview teams and channels (up to 10 pages per request). With message access enabled, preview a standard channel's messages, collect its messages and thread replies privately, and search them with the channel and each message rechecked. | Collect private or shared channels and chats; automatically synchronize deletions and permission changes. |
 | Jira and Confluence | Connect with Atlassian OAuth and preview accessible sites and granted product scopes. | Collect or synchronize tickets and documents. |
 | GitHub Enterprise and self-hosted GitLab | Planned. | Trusted host configuration and connector support. |
 
-Public search rechecks each matching original anonymously before returning it. Private GitHub, GitLab and Linear search check the repository, project or team and each matching PR, MR or issue with the current user's token. These checks can add latency and API calls; they cannot prevent a source from changing immediately after verification. Stored private snapshots are not automatically deleted when access is revoked. This local approach is not a production authorization boundary.
+Public search rechecks each matching original anonymously before returning it. Private GitHub, GitLab, Linear and Teams search check the repository, project, team or channel and each matching PR, MR, issue or message with the current user's token. These checks can add latency and API calls; they cannot prevent a source from changing immediately after verification. Stored private snapshots are not automatically deleted when access is revoked. This local approach is not a production authorization boundary.
 
 Each public collector reads up to 100 pages and fails if the final page is full. Explicit cleanup checks for 404/410 responses before deleting inaccessible local public records; it is not automatic. Source counts reflect the last collection, not live counts.
 
@@ -101,6 +101,10 @@ This fake secret cannot authenticate with GitHub. Provider tokens refresh after 
 ## Private snapshots
 
 GitHub private PR snapshots use a separate local S3 key space keyed by immutable repository ID. Collection checks the current user’s repository access, reads up to ten data pages plus an empty confirmation page, and commits a snapshot only after the full read succeeds. Search rechecks the requester’s repository access and every matching original PR. Snapshots larger than 2 MiB are rejected. These local snapshots are not automatically cleaned up.
+
+### Teams snapshots
+
+With `TEAMS_ENABLE_MESSAGE_PREVIEW=1`, a standard channel can be collected into `private/teams/<team ID>/<SHA-256 of channel ID>.json`. Collection confirms the channel is standard and readable by the requester, reads up to ten pages of 50 threads with their replies, and writes the snapshot only after the last page. A thread whose replies need another page fails the collection instead of being stored partially. System, deleted and empty messages are skipped, and text is reduced to plain text of at most 2,000 characters. Search rechecks the channel and fetches each matching message or reply again. A message that was deleted, edited or is no longer visible is not returned until the channel is collected again; reactions do not count as edits.
 
 ### Linear snapshots
 

@@ -425,6 +425,46 @@ def test_private_linear_snapshot_requires_current_requester_access():
         s3.delete_object(Bucket='team-context-records', Key=key)
 
 
+def test_private_teams_snapshot_requires_current_requester_access():
+    from unittest.mock import patch
+    from urllib.error import HTTPError
+    import uuid
+    from auth import teams_private
+    import storage
+    initialize()
+    team, channel = str(uuid.uuid4()), '19:' + uuid.uuid4().hex + '@thread.tacv2'
+    base = 'https://graph.example.invalid/channel'
+    def message(id, reply_to=None, **changes):
+        return {'id': id, 'replyToId': reply_to, 'messageType': 'message', 'deletedDateTime': None, 'createdDateTime': '2026-01-01T00:00:00Z', 'lastEditedDateTime': None,
+                'webUrl': f'https://teams.microsoft.com/l/message/{channel}/{id}', 'body': {'contentType': 'text', 'content': 'local teams phrase'}, **changes}
+    state = {'allowed': True, 'deleted': None}
+    def channel_url(token, team_id, channel_id):
+        if token != 'allowed' or not state['allowed']:
+            raise ValueError('Standard channel required')
+        return base
+    def graph(token, url):
+        if url.endswith('/messages?$top=50&$expand=replies'):
+            return {'value': [{**message('100'), 'replies': [message('101', '100')]}]}
+        if url.endswith('/messages/100'):
+            return message('100')
+        if url.endswith('/messages/100/replies/101'):
+            return message('101', '100', deletedDateTime=state['deleted'])
+        raise HTTPError(url, 404, 'missing', {}, None)
+    s3, _ = clients()
+    key = teams_private._key(team, channel)
+    try:
+        with patch('auth.teams_private.standard_channel_url', side_effect=channel_url), patch('auth.teams_private._request', side_effect=graph):
+            assert teams_private.collect('allowed', team, channel) == 2
+            assert [(r['id'], r['reply_to']) for r in teams_private.search('allowed', team, channel, 'teams phrase')] == [('100', None), ('101', '100')]
+            with pytest.raises(ValueError, match='Standard channel required'): teams_private.search('other', team, channel, 'teams phrase')
+            state['deleted'] = '2026-02-01T00:00:00Z'
+            assert [r['id'] for r in teams_private.search('allowed', team, channel, 'teams phrase')] == ['100']
+        assert storage.search('local teams phrase') == []
+        assert json.loads(s3.get_object(Bucket='team-context-records', Key=key)['Body'].read())['visibility'] == 'private'
+    finally:
+        s3.delete_object(Bucket='team-context-records', Key=key)
+
+
 def test_failed_private_collection_preserves_previous_snapshot():
     from unittest.mock import patch
     from urllib.error import HTTPError

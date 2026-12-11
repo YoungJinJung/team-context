@@ -3,7 +3,7 @@ import hashlib
 import io
 import json
 from unittest.mock import Mock, patch
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 import pytest
 
 from auth import teams, teams_preview
@@ -246,3 +246,50 @@ def test_messages_fail_on_malformed_graph_responses(page):
     with patch('auth.teams_preview.open_url', side_effect=responses):
         with pytest.raises(ValueError, match='^Invalid Graph'):
             teams_preview.messages('token', TEAM_ID, CHANNEL_ID)
+
+
+def test_graph_response_size_is_bounded():
+    from unittest.mock import MagicMock
+    with patch('auth.teams_preview.MAX_BYTES', 3), patch('auth.teams_preview.open_url', return_value=Response(b'1234')):
+        with pytest.raises(ValueError, match='^Graph response too large$'): teams_preview.teams('token')
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = b'{"value":[]}'
+    with patch('auth.teams_preview.open_url', return_value=response):
+        assert teams_preview.teams('token') == []
+    response.__enter__.return_value.read.assert_called_once_with(teams_preview.MAX_BYTES + 1)
+
+
+def test_standard_channel_url_returns_encoded_channel_url():
+    with patch('auth.teams_preview.open_url', return_value=Response(json.dumps({'id': CHANNEL_ID, 'membershipType': 'standard'}).encode())):
+        assert teams_preview.standard_channel_url('token', TEAM_ID, CHANNEL_ID) == teams_preview.GRAPH + 'teams/' + TEAM_ID + '/channels/' + quote(CHANNEL_ID, safe='')
+
+
+@pytest.mark.parametrize('body', [None, {'contentType': 'text'}, {'contentType': 'text', 'content': 1}, {'contentType': 'markdown', 'content': 'x'}])
+def test_text_rejects_unknown_body(body):
+    with pytest.raises(ValueError, match='^Invalid Graph message body$'): teams_preview.text(body)
+
+
+def test_text_caps_plain_text():
+    assert teams_preview.text({'contentType': 'text', 'content': ' ' + 'x' * 2001 + ' '}) == 'x' * 2000
+    assert teams_preview.text({'contentType': 'html', 'content': '<p>a</p><p>b</p>'}) == 'a b'
+
+
+def test_graph_response_at_limit_is_accepted():
+    with patch('auth.teams_preview.MAX_BYTES', len(b'{"value":[]}')), patch('auth.teams_preview.open_url', return_value=Response(b'{"value":[]}')):
+        assert teams_preview.teams('token') == []
+
+
+@pytest.mark.parametrize('team', ['bad', TEAM_ID.upper(), None])
+def test_team_path_error_message(team):
+    with pytest.raises(ValueError, match='^Invalid team ID$'): teams_preview.channels('token', team)
+
+
+def test_channel_id_may_start_with_uppercase():
+    with patch('auth.teams_preview.open_url', return_value=Response(json.dumps({'id': 'Ab:c@thread.tacv2', 'membershipType': 'standard'}).encode())):
+        assert teams_preview.standard_channel_url('token', TEAM_ID, 'Ab:c@thread.tacv2').endswith('/Ab%3Ac%40thread.tacv2')
+
+
+def test_message_preview_skips_system_message_before_text():
+    pages = [{'id': CHANNEL_ID, 'membershipType': 'standard'}, {'value': [{'messageType': 'systemEventMessage'}, {'messageType': 'message', 'deletedDateTime': None, 'body': {'contentType': 'text', 'content': 'hello'}}]}]
+    with patch('auth.teams_preview.open_url', side_effect=[Response(json.dumps(page).encode()) for page in pages]):
+        assert teams_preview.messages('token', TEAM_ID, CHANNEL_ID) == [{'text': 'hello'}]
