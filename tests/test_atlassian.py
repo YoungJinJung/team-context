@@ -17,7 +17,7 @@ def test_authorize_exchange_and_replay_rejection():
     url = urlparse(auth.url())
     assert (url.scheme, url.netloc, url.path) == ('https', 'auth.atlassian.com', '/authorize')
     assert parse_qs(url.query) == {'audience':['api.atlassian.com'], 'client_id':['client'],
-        'scope':['read:jira-work read:confluence-content.summary offline_access'],
+        'scope':['read:jira-work read:space:confluence read:page:confluence offline_access'],
         'redirect_uri':[atlassian.CALLBACK], 'state':[auth._state], 'response_type':['code'], 'prompt':['consent']}
     with patch.dict('os.environ', {'ATLASSIAN_APP_SECRET_ID':'secret-id'}), patch('auth.atlassian.vault.read', return_value={'client_secret':'app-secret'}) as read, patch('auth.atlassian.open_url', return_value=Response(b'{"access_token":"a","refresh_token":"r"}')) as send:
         assert auth.exchange(auth._state, 'code') == {'access_token':'a', 'refresh_token':'r'}
@@ -52,7 +52,7 @@ def test_invalid_tokens_rejected(payload):
 
 def test_preview_fixed_host_scope_and_minimal_data():
     payload = [{'id':'site', 'name':'Team', 'url':'https://evil.example', 'scopes':['read:jira-work'], 'secret':'ignore'},
-               {'id':'site', 'name':'Team', 'scopes':['read:confluence-content.summary']}]
+               {'id':'site', 'name':'Team', 'scopes':['read:page:confluence']}]
     with patch('auth.atlassian_preview.open_url', return_value=Response(json.dumps(payload).encode())) as send:
         assert atlassian_preview.sites('token') == [{'id':'site','name':'Team','jira':True,'confluence':False}, {'id':'site','name':'Team','jira':False,'confluence':True}]
     req = send.call_args.args[0]

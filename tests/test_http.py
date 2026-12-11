@@ -680,6 +680,44 @@ def test_private_jira_rejects_bad_request_and_hides_errors(client):
             assert response.status == code and json.loads(data) == {'error': message}
 
 
+def test_private_confluence_collection_and_search_are_session_bound(client):
+    site = 'abcdef12-2222-4333-8444-555555555555'
+    host = {'Host': '127.0.0.1:8765', 'Cookie': 'team_context_atlassian_session=atlassian-cookie'}
+    post = {**host, 'Origin': 'http://127.0.0.1:8765'}
+    with patch('app.ATLASSIAN_SESSIONS.use') as use, patch('app.confluence_private.collect', return_value=2) as collect, patch('app.confluence_private.search', return_value=[{'title': 'secret'}]) as search:
+        use.side_effect = lambda session, operation: operation('viewer-token')
+        response, data = request(client, 'POST', '/api/confluence/private/collect', json.dumps({'site': site, 'space': 'TEAM'}), post)
+        assert response.status == 200 and json.loads(data) == {'count': 2}
+        assert response.getheader('Cache-Control') == 'no-store'
+        collect.assert_called_once_with('viewer-token', site, 'TEAM')
+        assert use.call_args.args[0] == 'atlassian-cookie'
+        response, data = request(client, 'GET', f'/api/confluence/private/search?site={site}&space=TEAM&q=secret', headers=host)
+        assert response.status == 200 and json.loads(data) == {'items': [{'title': 'secret'}]}
+        assert response.getheader('Cache-Control') == 'no-store'
+        search.assert_called_once_with('viewer-token', site, 'TEAM', 'secret')
+        assert use.call_args.args[0] == 'atlassian-cookie'
+
+
+def test_private_confluence_rejects_bad_request_and_hides_errors(client):
+    host = {'Host': '127.0.0.1:8765'}
+    post = {**host, 'Origin': 'http://127.0.0.1:8765'}
+    for method, path, headers in [('GET', '/api/confluence/private/search', {'Host': 'evil.example'}), ('POST', '/api/confluence/private/collect', {**host, 'Origin': 'https://evil.example'}), ('POST', '/api/confluence/private/collect', {'Host': 'evil.example', 'Origin': 'http://127.0.0.1:8765'})]:
+        response, data = request(client, method, path, headers=headers)
+        assert response.status == 403 and 'error' in json.loads(data)
+    for body in ('', '{', '[]', '{}', json.dumps({'site': 's'}), json.dumps({'space': 'TEAM'}), json.dumps({'site': 1, 'space': 'TEAM'}), json.dumps({'site': 's', 'space': 1}), 'x' * 4097):
+        response, data = request(client, 'POST', '/api/confluence/private/collect', body, post)
+        assert response.status == 400 and json.loads(data) == {'error': 'Private collection unavailable'}
+    with patch('app.ATLASSIAN_SESSIONS.use') as use:
+        for error, code, message in [(ValueError('secret'), 400, 'Private collection unavailable'), (OSError('secret'), 502, 'Unable to collect private data')]:
+            use.side_effect = error
+            response, data = request(client, 'POST', '/api/confluence/private/collect', json.dumps({'site': 's', 'space': 'TEAM'}), post)
+            assert response.status == code and json.loads(data) == {'error': message}
+        for error, code, message in [(ValueError('secret'), 400, 'Private search unavailable'), (OSError('secret'), 502, 'Unable to search private data')]:
+            use.side_effect = error
+            response, data = request(client, 'GET', '/api/confluence/private/search?site=s&space=TEAM&q=secret', headers=host)
+            assert response.status == code and json.loads(data) == {'error': message}
+
+
 def test_private_gitlab_collection_and_search_are_session_bound(client):
     host={'Host':'127.0.0.1:8765', 'Cookie':'team_context_gitlab_session=gitlab-cookie'}
     post={**host, 'Origin':'http://127.0.0.1:8765'}

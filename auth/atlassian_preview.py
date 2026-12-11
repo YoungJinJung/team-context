@@ -23,5 +23,5 @@ def sites(token):
         scopes = item['scopes']
         result.append({'id': item['id'], 'name': item['name'],
                        'jira': 'read:jira-work' in scopes,
-                       'confluence': 'read:confluence-content.summary' in scopes})
+                       'confluence': 'read:page:confluence' in scopes})
     return result
