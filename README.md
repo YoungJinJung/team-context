@@ -24,10 +24,10 @@ An experimental [COA runtime gateway restriction patch](docs/coa-runtime-lockdow
 | GitLab.com | Collect and search public merge requests. Use OAuth to collect private merge requests and recheck the requester's access and the original content when searching. | Collect source files; automatically synchronize deletions and permission changes. |
 | Linear | Connect with OAuth, preview teams and issues, and collect a selected team's issues privately. Search rechecks the requester's team access and each matching issue. | Automatically synchronize deletions and permission changes. |
 | Microsoft Teams | Connect with Microsoft Entra OAuth and preview teams and channels (up to 10 pages per request). With message access enabled, preview a standard channel's messages, collect its messages and thread replies privately, and search them with the channel and each message rechecked. | Collect private or shared channels and chats; automatically synchronize deletions and permission changes. |
-| Jira and Confluence | Connect with Atlassian OAuth and preview accessible sites and granted product scopes. | Collect or synchronize tickets and documents. |
+| Jira and Confluence | Connect with Atlassian OAuth and preview accessible sites and granted product scopes. Collect a Jira project's issues privately and search them with the project and each issue rechecked. | Collect Confluence pages; synchronize issue changes automatically. |
 | GitHub Enterprise and self-hosted GitLab | Planned. | Trusted host configuration and connector support. |
 
-Public search rechecks each matching original anonymously before returning it. Private GitHub, GitLab, Linear and Teams search check the repository, project, team or channel and each matching PR, MR, issue or message with the current user's token. These checks can add latency and API calls; they cannot prevent a source from changing immediately after verification. Stored private snapshots are not automatically deleted when access is revoked. This local approach is not a production authorization boundary.
+Public search rechecks each matching original anonymously before returning it. Private GitHub, GitLab, Linear, Jira and Teams search check the repository, project, team or channel and each matching PR, MR, issue or message with the current user's token. These checks can add latency and API calls; they cannot prevent a source from changing immediately after verification. Stored private snapshots are not automatically deleted when access is revoked. This local approach is not a production authorization boundary.
 
 Each public collector reads up to 100 pages and fails if the final page is full. Explicit cleanup checks for 404/410 responses before deleting inaccessible local public records; it is not automatic. Source counts reflect the last collection, not live counts.
 
@@ -84,7 +84,7 @@ The prototype does not ask users to paste personal access tokens. OAuth sessions
 | GitHub.com | Install a GitHub App with read access to pull requests and callback `http://127.0.0.1:8765/oauth/github/callback`. Set `GITHUB_CLIENT_ID` and `GITHUB_APP_SECRET_ID`. | Private PR preview, collection, and requester-checked search. The app client secret is stored server-side; it is not a personal access token. |
 | Linear | Register an OAuth app with callback `http://127.0.0.1:8765/oauth/linear/callback`. Set `LINEAR_CLIENT_ID`. | Team and issue preview, private issue collection and search. |
 | Microsoft Teams | Register an Entra public client with delegated `Team.ReadBasic.All`, `Channel.ReadBasic.All`, and `offline_access`. Set `TEAMS_CLIENT_ID` and register `http://127.0.0.1:8765/oauth/teams/callback` in the app manifest. | Team and channel preview; organization policies may require administrator consent. |
-| Jira and Confluence | Register an Atlassian OAuth 2.0 (3LO) app with `read:jira-work`, `read:confluence-content.summary`, and `offline_access`. Set `ATLASSIAN_CLIENT_ID` and the Secrets Manager reference `ATLASSIAN_APP_SECRET_ID` for an app client secret, and use callback `http://127.0.0.1:8765/oauth/atlassian/callback`. | Site and granted scope preview only; site access does not guarantee access to individual documents or tickets. |
+| Jira and Confluence | Register an Atlassian OAuth 2.0 (3LO) app with `read:jira-work`, `read:confluence-content.summary`, and `offline_access`. Set `ATLASSIAN_CLIENT_ID` and the Secrets Manager reference `ATLASSIAN_APP_SECRET_ID` for an app client secret, and use callback `http://127.0.0.1:8765/oauth/atlassian/callback`. | Site and granted scope preview, plus private Jira project collection and search; site access does not guarantee access to individual documents or tickets. |
 
 For GitHub and Atlassian, `GITHUB_APP_SECRET_ID` and `ATLASSIAN_APP_SECRET_ID` respectively are local Secrets Manager reference IDs for JSON shaped as `{"client_secret":"..."}`. To create a **fake value for local tests only**:
 
@@ -101,6 +101,10 @@ This fake secret cannot authenticate with GitHub. Provider tokens refresh after 
 ## Private snapshots
 
 GitHub private PR snapshots use a separate local S3 key space keyed by immutable repository ID. Collection checks the current user’s repository access, reads up to ten data pages plus an empty confirmation page, and commits a snapshot only after the full read succeeds. Search rechecks the requester’s repository access and every matching original PR. Snapshots larger than 2 MiB are rejected. These local snapshots are not automatically cleaned up.
+
+### Jira snapshots
+
+After loading Atlassian sites, a Jira project can be collected by its key into `private/jira/<cloud ID>/<project ID>.json`. Collection confirms that the site was granted `read:jira-work` and that the requester can browse the project, then reads up to ten pages of 100 issues through `/rest/api/2/search/jql`, the enhanced search that replaces the deprecated `/rest/api/2/search`. The snapshot is written only after the last page. API v2 is used so descriptions arrive as plain text rather than Atlassian Document Format. Search rechecks the project and fetches each matching issue again. Jira answers 404 both for a deleted issue and for one the requester cannot view, so either is dropped; an issue that was edited or moved is not returned until the project is collected again. This has not been run against a real Jira site.
 
 ### Teams snapshots
 
@@ -174,6 +178,6 @@ CI requires a backend mutation score of at least 90%, calculated as killed mutan
 
 ## Roadmap and contributions
 
-The next steps include automated private snapshot retention and cleanup, self-hosted source support, Jira and Confluence content collection, Teams message collection, source permission and deletion synchronization, a pluggable authorization contract, authenticated multi-user MCP, AWS deployment, and COA integration. Browse the [open issues](https://github.com/YoungJinJung/team-context/issues) for current work and limitations.
+The next steps include automated private snapshot retention and cleanup, self-hosted source support, Confluence content collection, collection of private Teams channels and chats, source permission and deletion synchronization, a pluggable authorization contract, authenticated multi-user MCP, AWS deployment, and COA integration. Browse the [open issues](https://github.com/YoungJinJung/team-context/issues) for current work and limitations.
 
 The current public connector contract and development workflow are documented in the [connector guide](docs/connectors.md). Contributions should include tests for new behavior and describe what was validated. The project is licensed under the [MIT License](LICENSE); AWS service icons are attributed separately in [docs/assets](docs/assets/README.md).
