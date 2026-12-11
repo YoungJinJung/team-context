@@ -16,7 +16,7 @@ CALLBACK = 'http://127.0.0.1:8765/oauth/atlassian/callback'
 class Authorization(BaseAuthorization):
     def url(self):
         params = {'audience': 'api.atlassian.com', 'client_id': self.client_id,
-                  'scope': 'read:jira-work read:confluence-content.summary offline_access',
+                  'scope': 'read:jira-work read:space:confluence read:page:confluence offline_access',
                   'redirect_uri': self.redirect_uri, 'state': self._state,
                   'response_type': 'code', 'prompt': 'consent'}
         return 'https://auth.atlassian.com/authorize?' + urllib.parse.urlencode(params)

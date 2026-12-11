@@ -13,7 +13,7 @@ import connectors
 from storage import persist, search, remove_public_source, cleanup_unavailable, list_public_sources
 from auth.sessions import Sessions, prune_expired
 from auth.providers import PROVIDERS
-from auth import atlassian_preview, github_private, jira_private, linear_private, teams_private
+from auth import atlassian_preview, confluence_private, github_private, jira_private, linear_private, teams_private
 from auth import linear_preview, teams, teams_preview, gitlab, gitlab_preview, gitlab_private, github, github_preview
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -187,6 +187,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "Private search unavailable"})
             except (OSError, BotoCoreError, ClientError, KeyError, TypeError):
                 return self.send(502, {"error": "Unable to search private data"})
+        if parsed.path == "/api/confluence/private/search":
+            if self.headers.get("Host") != "127.0.0.1:8765":
+                return self.send(403, {"error": "Invalid host"})
+            params = urllib.parse.parse_qs(parsed.query)
+            site = params.get("site", [""])[0]
+            space = params.get("space", [""])[0]
+            query = params.get("q", [""])[0]
+            try:
+                result = ATLASSIAN_SESSIONS.use(self.cookie("team_context_atlassian_session"), lambda token: confluence_private.search(token, site, space, query))
+                return self.send(200, {"items": result})
+            except ValueError:
+                return self.send(400, {"error": "Private search unavailable"})
+            except (OSError, BotoCoreError, ClientError, KeyError, TypeError):
+                return self.send(502, {"error": "Unable to search private data"})
         if parsed.path == "/api/linear/private/search":
             if self.headers.get("Host") != "127.0.0.1:8765":
                 return self.send(403, {"error": "Invalid host"})
@@ -345,6 +359,23 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Invalid project")
                 with STORAGE_LOCK:
                     count = ATLASSIAN_SESSIONS.use(self.cookie("team_context_atlassian_session"), lambda token: jira_private.collect(token, payload["site"], payload["project"]))
+                return self.send(200, {"count": count})
+            except ValueError:
+                return self.send(400, {"error": "Private collection unavailable"})
+            except (OSError, BotoCoreError, ClientError, KeyError, TypeError):
+                return self.send(502, {"error": "Unable to collect private data"})
+        if self.path == "/api/confluence/private/collect":
+            if self.headers.get("Host") != "127.0.0.1:8765" or self.headers.get("Origin") != "http://127.0.0.1:8765":
+                return self.send(403, {"error": "Invalid origin"})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 4096:
+                    raise ValueError("Invalid request size")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict) or not isinstance(payload.get("site"), str) or not isinstance(payload.get("space"), str):
+                    raise ValueError("Invalid space")
+                with STORAGE_LOCK:
+                    count = ATLASSIAN_SESSIONS.use(self.cookie("team_context_atlassian_session"), lambda token: confluence_private.collect(token, payload["site"], payload["space"]))
                 return self.send(200, {"count": count})
             except ValueError:
                 return self.send(400, {"error": "Private collection unavailable"})

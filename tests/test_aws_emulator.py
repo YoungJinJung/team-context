@@ -461,6 +461,39 @@ def test_private_jira_snapshot_requires_current_requester_access():
         s3.delete_object(Bucket='team-context-records', Key=key)
 
 
+def test_private_confluence_snapshot_requires_current_requester_access():
+    from unittest.mock import patch
+    import uuid
+    from auth import confluence_private
+    import storage
+    initialize()
+    site, space_id = str(uuid.uuid4()), str(uuid.uuid4().int % 10**9 + 1)
+    base = f'https://api.atlassian.com/ex/confluence/{site}'
+    page = {'id': '65537', 'status': 'current', 'title': 'local confluence phrase', 'spaceId': space_id, 'version': {'number': 1}, 'body': {'storage': {'value': '<p>local body</p>'}}}
+    state = {'allowed': True, 'version': 1}
+    def provider(token, url):
+        if url == 'https://api.atlassian.com/oauth/token/accessible-resources':
+            return [{'id': site, 'url': 'https://acme.atlassian.net', 'scopes': ['read:page:confluence']}]
+        if url == base + '/wiki/api/v2/spaces?keys=TEAM':
+            return {'results': [{'id': space_id, 'key': 'TEAM'}] if token == 'allowed' and state['allowed'] else []}
+        if url.startswith(f'{base}/wiki/api/v2/spaces/{space_id}/pages?'):
+            return {'results': [page], '_links': {}}
+        return {**page, 'version': {'number': state['version']}}
+    s3, _ = clients()
+    key = f'private/confluence/{site}/{space_id}.json'
+    try:
+        with patch('auth.jira_private._get', side_effect=provider):
+            assert confluence_private.collect('allowed', site, 'TEAM') == 1
+            assert [r['id'] for r in confluence_private.search('allowed', site, 'TEAM', 'confluence phrase')] == ['65537']
+            with pytest.raises(ValueError, match='Space unavailable'): confluence_private.search('other', site, 'TEAM', 'confluence phrase')
+            state['version'] = 2
+            assert confluence_private.search('allowed', site, 'TEAM', 'confluence phrase') == []
+        assert storage.search('local confluence phrase') == []
+        assert json.loads(s3.get_object(Bucket='team-context-records', Key=key)['Body'].read())['visibility'] == 'private'
+    finally:
+        s3.delete_object(Bucket='team-context-records', Key=key)
+
+
 def test_private_teams_snapshot_requires_current_requester_access():
     from unittest.mock import patch
     from urllib.error import HTTPError

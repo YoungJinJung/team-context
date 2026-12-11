@@ -36,17 +36,17 @@ def _cloud_id(value):
     raise ValueError('Invalid site')
 
 
-def _site(token, cloud_id):
-    """The browse origin of a Jira site this token was granted, or ValueError."""
+def _site(token, cloud_id, scope='read:jira-work', product='Jira'):
+    """The browse origin of a site this token was granted the scope for, or ValueError."""
     sites = _get(token, 'https://api.atlassian.com/oauth/token/accessible-resources')
     if not isinstance(sites, list):
         raise ValueError('Invalid site response')
     for site in sites:
         if isinstance(site, dict) and site.get('id') == cloud_id:
-            if not isinstance(site.get('scopes'), list) or 'read:jira-work' not in site['scopes'] or not isinstance(site.get('url'), str) or not SITE.fullmatch(site['url']):
-                raise ValueError('Jira site unavailable')
+            if not isinstance(site.get('scopes'), list) or scope not in site['scopes'] or not isinstance(site.get('url'), str) or not SITE.fullmatch(site['url']):
+                raise ValueError(product + ' site unavailable')
             return site['url']
-    raise ValueError('Jira site unavailable')
+    raise ValueError(product + ' site unavailable')
 
 
 def _project(token, base, key):
