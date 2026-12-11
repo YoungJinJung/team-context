@@ -425,6 +425,42 @@ def test_private_linear_snapshot_requires_current_requester_access():
         s3.delete_object(Bucket='team-context-records', Key=key)
 
 
+def test_private_jira_snapshot_requires_current_requester_access():
+    from unittest.mock import patch
+    import urllib.error
+    import uuid
+    from auth import jira_private
+    import storage
+    initialize()
+    site, project_id = str(uuid.uuid4()), str(uuid.uuid4().int % 10**9 + 1)
+    base = f'https://api.atlassian.com/ex/jira/{site}'
+    issue = {'id': '10001', 'key': 'ENG-1', 'fields': {'summary': 'local jira phrase', 'description': 'local body', 'updated': '2026-01-01T00:00:00.000+0000', 'project': {'id': project_id}}}
+    state = {'allowed': True, 'summary': 'local jira phrase'}
+    def provider(token, url):
+        if url == 'https://api.atlassian.com/oauth/token/accessible-resources':
+            return [{'id': site, 'url': 'https://acme.atlassian.net', 'scopes': ['read:jira-work']}]
+        if token != 'allowed' or not state['allowed']:
+            raise urllib.error.HTTPError(url, 404, 'not found', {}, None)
+        if url == base + '/rest/api/2/project/ENG':
+            return {'id': project_id, 'key': 'ENG'}
+        if url.startswith(base + '/rest/api/2/search/jql?'):
+            return {'issues': [issue], 'isLast': True}
+        return {**issue, 'fields': {**issue['fields'], 'summary': state['summary']}}
+    s3, _ = clients()
+    key = f'private/jira/{site}/{project_id}.json'
+    try:
+        with patch('auth.jira_private._get', side_effect=provider):
+            assert jira_private.collect('allowed', site, 'ENG') == 1
+            assert [r['key'] for r in jira_private.search('allowed', site, 'ENG', 'jira phrase')] == ['ENG-1']
+            with pytest.raises(ValueError, match='Project unavailable'): jira_private.search('other', site, 'ENG', 'jira phrase')
+            state['summary'] = 'changed'
+            assert jira_private.search('allowed', site, 'ENG', 'jira phrase') == []
+        assert storage.search('local jira phrase') == []
+        assert json.loads(s3.get_object(Bucket='team-context-records', Key=key)['Body'].read())['visibility'] == 'private'
+    finally:
+        s3.delete_object(Bucket='team-context-records', Key=key)
+
+
 def test_private_teams_snapshot_requires_current_requester_access():
     from unittest.mock import patch
     from urllib.error import HTTPError
