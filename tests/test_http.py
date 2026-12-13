@@ -33,6 +33,11 @@ def test_get_routes(client):
     assert response.status == 200 and b'<html' in data
     assert response.getheader('Content-Type') == 'text/html; charset=utf-8'
     assert response.getheader('X-Content-Type-Options') == 'nosniff'
+    response, data = request(client, 'GET', '/ui/atlassian.js')
+    assert response.status == 200 and b'atlassianStatus' in data
+    assert response.getheader('Content-Type') == 'text/javascript; charset=utf-8'
+    assert response.getheader('X-Content-Type-Options') == 'nosniff'
+    assert b'src="/ui/atlassian.js"' in request(client, 'GET', '/')[1]
     response, data = request(client, 'GET', '/api/connectors')
     assert response.status == 200 and json.loads(data)[0]['id'] == 'github'
     response, _ = request(client, 'GET', '/bad')
@@ -91,7 +96,7 @@ def test_allowed_origins_and_connector_config(client):
 
 
 def test_response_content_length(client):
-    for path in ('/', '/api/connectors', '/missing'):
+    for path in ('/', '/ui/atlassian.js', '/api/connectors', '/missing'):
         response, data = request(client, 'GET', path)
         assert response.getheader('Content-Length') == str(len(data))
 

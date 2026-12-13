@@ -1,0 +1,13 @@
+{
+  "name": "team-context-ui",
+  "private": true,
+  "description": "Browser behavior and mutation tests for the local UI scripts.",
+  "scripts": {
+    "test": "node --test 'ui/tests/*.test.js'",
+    "mutation": "stryker run"
+  },
+  "devDependencies": {
+    "@stryker-mutator/core": "9.0.1",
+    "jsdom": "26.1.0"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "mutate": [
+    "ui/*.js"
+  ],
+  "testRunner": "command",
+  "commandRunner": {
+    "command": "node --test ui/tests/*.test.js"
+  },
+  "coverageAnalysis": "off",
+  "concurrency": 4,
+  "reporters": [
+    "clear-text",
+    "progress",
+    "html"
+  ],
+  "htmlReporter": {
+    "fileName": "reports/mutation/ui.html"
+  },
+  "thresholds": {
+    "high": 90,
+    "low": 90,
+    "break": 90
+  },
+  "ignorePatterns": [
+    "/*",
+    "!/ui",
+    "!/index.html",
+    "!/package.json"
+  ],
+  "disableTypeChecks": false
+}

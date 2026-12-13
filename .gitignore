@@ -6,3 +6,6 @@ mutants/
 .pytest_cache/
 .coverage
 .aws-emulator/
+node_modules/
+reports/
+.stryker-tmp/

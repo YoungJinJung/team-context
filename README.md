@@ -174,11 +174,16 @@ uv run --no-sync mutmut run --max-children 2 'auth.source_provenance.*'
 uv run --no-sync mutmut run --max-children 2 'scripts.check_coa_gateway.*'
 uv run --no-sync mutmut export-cicd-stats
 uv run --no-sync python scripts/check_mutation.py mutants/mutmut-cicd-stats.json
+
+# UI behavior and mutation tests; needs Node.js 22 or newer
+npm ci
+npm test
+npx stryker run
 ```
 
 The COA identity tests and complete mutation gate require Python 3.12 or newer and the `coa` dependency group. `uv sync --no-install-project --all-extras --python 3.12` installs it from the pinned COA v0.3.11 source. The Python 3.11 local prototype does not include this optional adapter.
 
-CI requires a backend mutation score of at least 90%, calculated as killed mutants divided by all mutants; tool errors are not counted as kills. UI JavaScript does not yet have a mutation gate ([issue #59](https://github.com/YoungJinJung/team-context/issues/59)). Mocked OAuth tests do not replace testing against a real provider registration.
+CI requires a backend mutation score of at least 90%, calculated as killed mutants divided by all mutants; tool errors are not counted as kills. UI scripts moved into `ui/` have their own gate: `npm test` loads `index.html` and each script into jsdom with a fake `fetch`, so no request reaches a server or provider, and Stryker fails CI below a 90% mutation score. So far only the Atlassian script (`ui/atlassian.js`) has been moved; the other connectors' scripts are still inline in `index.html` and untested until they move ([issue #59](https://github.com/YoungJinJung/team-context/issues/59)). Mocked OAuth tests do not replace testing against a real provider registration.
 
 ## Roadmap and contributions
 
