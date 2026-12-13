@@ -306,3 +306,23 @@ jobs:
         run: pnpm --filter coa-infra exec jest test/services/serve-stack.test.ts test/services/team-context-gateway-stack.test.ts test/team-context-gateway-app.test.ts --runInBand --coverage=false
       - name: Test private source CDK mutations
         run: python3 tests/coa_private_source_cdk_mutations.py coa-upstream
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: UI behavior tests
+        run: npm test
+      - name: UI mutation tests
+        run: npx stryker run
+      - name: Publish UI mutation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-mutation-report
+          path: reports/mutation/

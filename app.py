@@ -305,6 +305,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(502, {"error": "Unable to load Linear data"})
         if self.path == "/":
             return self.send(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
+        if self.path == "/ui/atlassian.js":
+            return self.send(200, (ROOT / "ui" / "atlassian.js").read_bytes(), "text/javascript; charset=utf-8")
         if self.path == "/api/connectors":
             return self.send(200, [m.MANIFEST for m in discover().values()])
         self.send(404, {"error": "Not found"})
