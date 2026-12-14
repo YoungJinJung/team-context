@@ -40,6 +40,9 @@ def discover():
     return result
 
 
+# Only these fixed paths are served from disk; the request path never selects another file.
+UI_SCRIPTS = frozenset({"/ui/atlassian.js", "/ui/github.js", "/ui/gitlab.js"})
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, status, data, content_type="application/json; charset=utf-8"):
         if isinstance(data, (dict, list)):
@@ -305,8 +308,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(502, {"error": "Unable to load Linear data"})
         if self.path == "/":
             return self.send(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
-        if self.path == "/ui/atlassian.js":
-            return self.send(200, (ROOT / "ui" / "atlassian.js").read_bytes(), "text/javascript; charset=utf-8")
+        if self.path in UI_SCRIPTS:
+            return self.send(200, (ROOT / self.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
         if self.path == "/api/connectors":
             return self.send(200, [m.MANIFEST for m in discover().values()])
         self.send(404, {"error": "Not found"})
