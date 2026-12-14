@@ -29,7 +29,7 @@ An experimental [COA runtime gateway restriction patch](docs/coa-runtime-lockdow
 
 Public search rechecks each matching original anonymously before returning it. Private GitHub, GitLab, Linear, Jira, Confluence and Teams search check the repository, project, team, space or channel and each matching PR, MR, issue, page or message with the current user's token. These checks can add latency and API calls; they cannot prevent a source from changing immediately after verification. Stored private snapshots are not automatically deleted when access is revoked. This local approach is not a production authorization boundary.
 
-Each public collector reads up to 100 pages and fails if the final page is full. Explicit cleanup checks for 404/410 responses before deleting inaccessible local public records; it is not automatic. Source counts reflect the last collection, not live counts.
+Each public collector reads up to 100 pages and fails if the final page is full. Collecting a source again replaces its records: after the new records are written, stored records that no longer appear in the source's listing are deleted, and only then is the source count updated. If a run is interrupted, the previous count stays and the next run finishes the cleanup; search still rechecks every record against the source before returning it. Explicit cleanup checks for 404/410 responses before deleting inaccessible local public records across all sources without collecting again. Source counts reflect the last completed collection, not live counts.
 
 ## Quick start
 

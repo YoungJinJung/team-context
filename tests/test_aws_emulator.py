@@ -69,7 +69,7 @@ def test_search_returns_public_records_from_s3():
     initialize()
     unique = 'integration-search-example'
     records = [{'id': unique + '-public', 'title': unique, 'body': 'hello', 'visibility': 'public'}, {'id': unique + '-private', 'title': unique, 'body': 'secret', 'visibility': 'private'}]
-    persist('search:test', records)
+    persist('github:local/search', records)
     try:
         from unittest.mock import patch
         with patch("storage.current", return_value=True):
@@ -79,7 +79,7 @@ def test_search_returns_public_records_from_s3():
         for record in records:
             key = hashlib.sha256(record['id'].encode()).hexdigest() + '.json'
             s3.delete_object(Bucket='team-context-records', Key=key)
-        db.delete_item(TableName='team-context-sync', Key={'connection_id': {'S': 'search:test'}})
+        db.delete_item(TableName='team-context-sync', Key={'connection_id': {'S': 'github:local/search'}})
 
 
 def test_second_process_uses_pair_rotated_by_first():
@@ -193,6 +193,30 @@ def test_search_revalidates_local_record_before_return():
         key = hashlib.sha256(record['id'].encode()).hexdigest() + '.json'
         s3.delete_object(Bucket='team-context-records', Key=key)
         db.delete_item(TableName='team-context-sync', Key={'connection_id': {'S': 'github:local/example'}})
+
+
+def test_recollection_removes_records_gone_from_the_source():
+    initialize()
+    ids = [f'github:local/prune:pr:{n}' for n in (777771, 777772)] + ['github:local/prune-other:pr:777773']
+    records = [{'id': identifier, 'title': 'test', 'visibility': 'public'} for identifier in ids]
+    s3, db = clients()
+    try:
+        persist('github:local/prune', records[:2])
+        persist('github:local/prune-other', records[2:])
+        persist('github:local/prune', records[:1])
+        from botocore.exceptions import ClientError
+        with pytest.raises(ClientError) as error:
+            s3.get_object(Bucket='team-context-records', Key=hashlib.sha256(ids[1].encode()).hexdigest() + '.json')
+        assert error.value.response['Error']['Code'] == 'NoSuchKey'
+        for kept in (0, 2):
+            assert json.loads(s3.get_object(Bucket='team-context-records', Key=hashlib.sha256(ids[kept].encode()).hexdigest() + '.json')['Body'].read()) == records[kept]
+        item = db.get_item(TableName='team-context-sync', Key={'connection_id': {'S': 'github:local/prune'}}, ConsistentRead=True)['Item']
+        assert item['count']['N'] == '1'
+    finally:
+        for identifier in ids:
+            s3.delete_object(Bucket='team-context-records', Key=hashlib.sha256(identifier.encode()).hexdigest() + '.json')
+        for connection in ('github:local/prune', 'github:local/prune-other'):
+            db.delete_item(TableName='team-context-sync', Key={'connection_id': {'S': connection}})
 
 
 def test_remove_only_selected_public_source():
