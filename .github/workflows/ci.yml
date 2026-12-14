@@ -333,6 +333,7 @@ jobs:
           - { script: gitlab, tests: ui/tests/code-hosts.test.js }
           - { script: teams, tests: ui/tests/teams.test.js }
           - { script: linear, tests: ui/tests/linear.test.js }
+          - { script: local, tests: ui/tests/local.test.js }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

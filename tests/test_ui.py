@@ -14,10 +14,15 @@ class Ids(HTMLParser):
 
 
 def test_script_selectors_exist_and_ids_are_unique():
-    html = (Path(__file__).resolve().parent.parent / 'index.html').read_text()
+    root = Path(__file__).resolve().parent.parent
+    html = (root / 'index.html').read_text()
     parser = Ids()
     parser.feed(html)
-    selectors = re.findall(r"getElementById\(['\"]([^'\"]+)['\"]\)", html)
-    assert selectors
+    scripts = sorted((root / 'ui').glob('*.js'))
+    # Every script the page loads, and only those, must be checked.
+    assert [f'/ui/{script.name}' for script in scripts] == sorted(re.findall(r'<script src="([^"]+)">', html))
+    for script in scripts:
+        selectors = re.findall(r"getElementById\(['\"]([^'\"]+)['\"]\)", script.read_text())
+        assert selectors, script.name
+        assert set(selectors) <= set(parser.ids), script.name
     assert len(parser.ids) == len(set(parser.ids))
-    assert set(selectors) <= set(parser.ids)

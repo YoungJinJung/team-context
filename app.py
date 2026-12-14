@@ -41,7 +41,7 @@ def discover():
 
 
 # Only these fixed paths are served from disk; the request path never selects another file.
-UI_SCRIPTS = frozenset({"/ui/atlassian.js", "/ui/github.js", "/ui/gitlab.js", "/ui/teams.js", "/ui/linear.js"})
+UI_SCRIPTS = frozenset({"/ui/atlassian.js", "/ui/github.js", "/ui/gitlab.js", "/ui/teams.js", "/ui/linear.js", "/ui/local.js"})
 
 class Handler(BaseHTTPRequestHandler):
     def send(self, status, data, content_type="application/json; charset=utf-8"):
