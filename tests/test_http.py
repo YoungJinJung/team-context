@@ -982,12 +982,13 @@ def test_teams_message_preview_is_opt_in_and_uses_the_teams_session(client, monk
         messages.assert_called_once_with('teams-token', 'selected-team', '19:abc@thread.tacv2')
 
 
-def test_only_providers_with_public_revocation_revoke_on_disconnect():
+def test_only_providers_with_revocation_revoke_on_disconnect():
     import app
-    from auth import gitlab, linear
+    from auth import github, gitlab, linear
     assert app.SESSIONS._revoke is linear.revoke
     assert app.GITLAB_SESSIONS._revoke is gitlab.revoke
-    assert app.GITHUB_SESSIONS._revoke is None and app.TEAMS_SESSIONS._revoke is None and app.ATLASSIAN_SESSIONS._revoke is None
+    assert app.GITHUB_SESSIONS._revoke is github.revoke
+    assert app.TEAMS_SESSIONS._revoke is None and app.ATLASSIAN_SESSIONS._revoke is None
 
 
 def test_private_teams_routes_are_opt_in_and_session_bound(client, monkeypatch):
