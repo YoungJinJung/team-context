@@ -308,7 +308,7 @@ jobs:
         run: python3 tests/coa_private_source_cdk_mutations.py coa-upstream
   ui:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -318,11 +318,36 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: UI behavior tests
         run: npm test
+
+  # Each script is mutated against only the tests that exercise it; running every test for every
+  # mutant grew with each script moved into ui/ and passed 15 minutes at five scripts.
+  ui-mutation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { script: atlassian, tests: ui/tests/atlassian.test.js }
+          - { script: github, tests: ui/tests/code-hosts.test.js }
+          - { script: gitlab, tests: ui/tests/code-hosts.test.js }
+          - { script: teams, tests: ui/tests/teams.test.js }
+          - { script: linear, tests: ui/tests/linear.test.js }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
       - name: UI mutation tests
         run: npx stryker run
+        env:
+          UI_SCRIPT: ${{ matrix.script }}
+          UI_TESTS: ${{ matrix.tests }}
       - name: Publish UI mutation report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ui-mutation-report
+          name: ui-mutation-report-${{ matrix.script }}
           path: reports/mutation/
