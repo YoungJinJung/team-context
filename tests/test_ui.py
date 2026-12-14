@@ -26,3 +26,10 @@ def test_script_selectors_exist_and_ids_are_unique():
         assert selectors, script.name
         assert set(selectors) <= set(parser.ids), script.name
     assert len(parser.ids) == len(set(parser.ids))
+
+
+def test_page_has_nothing_inline_for_the_csp_to_block():
+    html = (Path(__file__).resolve().parent.parent / 'index.html').read_text()
+    assert '<script>' not in html and '<style' not in html
+    assert not re.search(r'\s(style|on[a-z]+)=', html)
+    assert 'javascript:' not in html

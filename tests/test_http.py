@@ -33,13 +33,21 @@ def test_get_routes(client):
     assert response.status == 200 and b'<html' in data
     assert response.getheader('Content-Type') == 'text/html; charset=utf-8'
     assert response.getheader('X-Content-Type-Options') == 'nosniff'
+    assert response.getheader('Content-Security-Policy') == (
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; "
+        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    )
+    response, data = request(client, 'GET', '/ui/page.css')
+    assert response.status == 200 and b'.cards{' in data
+    assert response.getheader('Content-Type') == 'text/css; charset=utf-8'
+    assert b'<link rel="stylesheet" href="/ui/page.css">' in request(client, 'GET', '/')[1]
     for name, marker in [('atlassian', b'atlassianStatus'), ('github', b'githubStatus'), ('gitlab', b'gitlabStatus'), ('teams', b'teamsStatus'), ('linear', b'linearStatus'), ('local', b'loadSources')]:
         response, data = request(client, 'GET', f'/ui/{name}.js')
         assert response.status == 200 and marker in data
         assert response.getheader('Content-Type') == 'text/javascript; charset=utf-8'
         assert response.getheader('X-Content-Type-Options') == 'nosniff'
         assert f'src="/ui/{name}.js"'.encode() in request(client, 'GET', '/')[1]
-    for path in ('/ui/', '/ui/tests/harness.js', '/ui/../app.py', '/ui/atlassian.js?x=1', '/ui/other.js'):
+    for path in ('/ui/', '/ui/tests/harness.js', '/ui/../app.py', '/ui/atlassian.js?x=1', '/ui/other.js', '/ui/page.js', '/ui/atlassian.css'):
         assert request(client, 'GET', path)[0].status == 404
     response, data = request(client, 'GET', '/api/connectors')
     assert response.status == 200 and json.loads(data)[0]['id'] == 'github'
@@ -102,6 +110,8 @@ def test_response_content_length(client):
     for path in ('/', '/ui/atlassian.js', '/api/connectors', '/missing'):
         response, data = request(client, 'GET', path)
         assert response.getheader('Content-Length') == str(len(data))
+        # JSON and errors carry the policy too, in case a browser ever renders one as a document.
+        assert response.getheader('Content-Security-Policy').startswith("default-src 'none'")
 
 
 def test_post_missing_route_message(client):
