@@ -33,11 +33,14 @@ def test_get_routes(client):
     assert response.status == 200 and b'<html' in data
     assert response.getheader('Content-Type') == 'text/html; charset=utf-8'
     assert response.getheader('X-Content-Type-Options') == 'nosniff'
-    response, data = request(client, 'GET', '/ui/atlassian.js')
-    assert response.status == 200 and b'atlassianStatus' in data
-    assert response.getheader('Content-Type') == 'text/javascript; charset=utf-8'
-    assert response.getheader('X-Content-Type-Options') == 'nosniff'
-    assert b'src="/ui/atlassian.js"' in request(client, 'GET', '/')[1]
+    for name, marker in [('atlassian', b'atlassianStatus'), ('github', b'githubStatus'), ('gitlab', b'gitlabStatus')]:
+        response, data = request(client, 'GET', f'/ui/{name}.js')
+        assert response.status == 200 and marker in data
+        assert response.getheader('Content-Type') == 'text/javascript; charset=utf-8'
+        assert response.getheader('X-Content-Type-Options') == 'nosniff'
+        assert f'src="/ui/{name}.js"'.encode() in request(client, 'GET', '/')[1]
+    for path in ('/ui/', '/ui/tests/harness.js', '/ui/../app.py', '/ui/atlassian.js?x=1', '/ui/other.js'):
+        assert request(client, 'GET', path)[0].status == 404
     response, data = request(client, 'GET', '/api/connectors')
     assert response.status == 200 and json.loads(data)[0]['id'] == 'github'
     response, _ = request(client, 'GET', '/bad')
