@@ -67,7 +67,7 @@ def test_invalid_or_oversized_preview_fails(payload):
 @pytest.mark.parametrize('secret', [None, [], {}, {'client_secret':''}, {'client_secret':1}])
 def test_bad_app_secret_fails_without_network(secret):
     with patch('auth.github.vault.read', return_value=secret), patch.dict('os.environ', {'GITHUB_APP_SECRET_ID':'secret-id'}), patch('auth.github.open_url') as send:
-        with pytest.raises(ValueError, match='Invalid GitHub app secret'): github.refresh('id', 'token')
+        with pytest.raises(ValueError, match='^Invalid GitHub app secret$'): github.refresh('id', 'token')
         send.assert_not_called()
 
 
@@ -75,3 +75,66 @@ def test_app_secret_is_loaded_by_reference():
     with patch.dict('os.environ', {'GITHUB_APP_SECRET_ID':'secret-id'}), patch('auth.github.vault.read', return_value={'client_secret':'secret'}) as read, patch('auth.github.open_url', return_value=Response(b'{"access_token":"a","refresh_token":"r"}')):
         github.refresh('id','refresh')
         read.assert_called_once_with('secret-id')
+
+
+def _app_secret():
+    return patch('auth.github.vault.read', return_value={'client_secret':'app-secret'}), patch.dict('os.environ', {'GITHUB_APP_SECRET_ID':'fake-id'})
+
+
+def _refused(code):
+    from urllib.error import HTTPError
+    return HTTPError('https://api.github.com', code, 'refused', {}, None)
+
+
+def _assert_grant_delete(req, token, client='client/id', path='client%2Fid'):
+    assert req.full_url == f'https://api.github.com/applications/{path}/grant'
+    assert req.method == 'DELETE'
+    assert req.get_header('Authorization') == 'Basic ' + base64.b64encode(f'{client}:app-secret'.encode()).decode()
+    assert req.get_header('Accept') == 'application/vnd.github+json' and req.get_header('Content-type') == 'application/json' and req.get_header('User-agent') == 'team-context-mvp'
+    assert json.loads(req.data) == {'access_token': token}
+
+
+def test_revoke_deletes_the_grant_with_app_credentials():
+    read, env = _app_secret()
+    with read as vault_read, env, patch('auth.github.open_url', return_value=Response(b'')) as send:
+        github.revoke({'access_token':'a', 'refresh_token':'r', 'client_id':'client/id'})
+    vault_read.assert_called_with('fake-id')
+    assert send.call_count == 1
+    _assert_grant_delete(send.call_args.args[0], 'a')
+
+
+@pytest.mark.parametrize('code', [404, 422])
+def test_revoke_renews_an_expired_token_once(code):
+    read, env = _app_secret()
+    replies = [_refused(code), Response(b'{"access_token":"fresh","refresh_token":"r2"}'), Response(b'')]
+    with read, env, patch('auth.github.open_url', side_effect=replies) as send:
+        github.revoke({'access_token':'old', 'refresh_token':'r', 'client_id':'client'})
+    first, renew, second = [call.args[0] for call in send.call_args_list]
+    _assert_grant_delete(first, 'old', 'client', 'client')
+    assert renew.full_url == 'https://github.com/login/oauth/access_token'
+    assert parse_qs(renew.data.decode()) == {'grant_type':['refresh_token'], 'client_id':['client'], 'refresh_token':['r'], 'client_secret':['app-secret']}
+    _assert_grant_delete(second, 'fresh', 'client', 'client')
+
+
+@pytest.mark.parametrize('code', [401, 403, 500])
+def test_revoke_raises_other_refusals_without_renewing(code):
+    read, env = _app_secret()
+    with read, env, patch('auth.github.open_url', side_effect=[_refused(code)]) as send:
+        with pytest.raises(Exception) as error: github.revoke({'access_token':'a', 'refresh_token':'r', 'client_id':'client'})
+    assert error.value.code == code and send.call_count == 1
+
+
+@pytest.mark.parametrize('refresh_token', [None, ''])
+def test_revoke_without_refresh_token_raises(refresh_token):
+    read, env = _app_secret()
+    tokens = {'access_token':'a', 'client_id':'client'}
+    if refresh_token is not None: tokens['refresh_token'] = refresh_token
+    with read, env, patch('auth.github.open_url', side_effect=[_refused(422)]) as send:
+        with pytest.raises(Exception) as error: github.revoke(tokens)
+    assert error.value.code == 422 and send.call_count == 1
+
+
+def test_revoke_without_app_secret_sends_nothing():
+    with patch('auth.github.vault.read', return_value={'client_secret':''}), patch('auth.github.open_url') as send:
+        with pytest.raises(ValueError, match='^Invalid GitHub app secret$'): github.revoke({'access_token':'a', 'refresh_token':'r', 'client_id':'client'})
+    send.assert_not_called()
