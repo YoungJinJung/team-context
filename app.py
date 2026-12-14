@@ -41,7 +41,9 @@ def discover():
 
 
 # Only these fixed paths are served from disk; the request path never selects another file.
-UI_SCRIPTS = frozenset({"/ui/atlassian.js", "/ui/github.js", "/ui/gitlab.js", "/ui/teams.js", "/ui/linear.js", "/ui/local.js"})
+UI_FILES = frozenset({"/ui/atlassian.js", "/ui/github.js", "/ui/gitlab.js", "/ui/teams.js", "/ui/linear.js", "/ui/local.js", "/ui/page.css"})
+# The page loads only these same-origin files and talks only to this server; nothing inline may run or style it.
+CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 class Handler(BaseHTTPRequestHandler):
     def send(self, status, data, content_type="application/json; charset=utf-8"):
@@ -51,6 +53,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", CSP)
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
@@ -308,8 +311,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(502, {"error": "Unable to load Linear data"})
         if self.path == "/":
             return self.send(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
-        if self.path in UI_SCRIPTS:
-            return self.send(200, (ROOT / self.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
+        if self.path in UI_FILES:
+            kind = "text/css" if self.path.endswith(".css") else "text/javascript"
+            return self.send(200, (ROOT / self.path[1:]).read_bytes(), kind + "; charset=utf-8")
         if self.path == "/api/connectors":
             return self.send(200, [m.MANIFEST for m in discover().values()])
         self.send(404, {"error": "Not found"})
