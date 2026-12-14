@@ -10,11 +10,47 @@ def clients():
     return client('s3'), client('dynamodb')
 
 
+def _record_key(record_id):
+    return hashlib.sha256(record_id.encode()).hexdigest() + '.json'
+
+
+def _source_pattern(connection):
+    match = re.fullmatch(r'(github|gitlab):([a-z0-9_.-]+(?:/[a-z0-9_.-]+)+)', connection)
+    if not match or '..' in match.group(2):
+        raise ValueError('Invalid public source')
+    kind = 'pr' if match.group(1) == 'github' else 'mr'
+    return re.compile(re.escape(connection + ':' + kind + ':') + r'[1-9][0-9]*')
+
+
+def _source_keys(pattern):
+    s3, _ = clients()
+    keys = []
+    for page in s3.get_paginator('list_objects_v2').paginate(Bucket='team-context-records'):
+        for item in page.get('Contents', []):
+            key = item['Key']
+            if key.startswith('private/'):
+                continue
+            record = json.loads(s3.get_object(Bucket='team-context-records', Key=key)['Body'].read())
+            if not isinstance(record, dict):
+                continue
+            record_id = record.get('id')
+            if record.get('visibility') == 'public' and isinstance(record_id, str) and pattern.fullmatch(record_id) and key == _record_key(record_id):
+                keys.append(key)
+    return keys
+
+
 def persist(connection, records):
+    """Replace a public source's records; the count is written only after a complete run."""
+    pattern = _source_pattern(connection)
     s3, dynamodb = clients()
+    kept = set()
     for record in records:
-        key = hashlib.sha256(record['id'].encode()).hexdigest() + '.json'
+        key = _record_key(record['id'])
         s3.put_object(Bucket='team-context-records', Key=key, Body=json.dumps(record, ensure_ascii=False).encode(), ContentType='application/json')
+        kept.add(key)
+    for key in _source_keys(pattern):
+        if key not in kept:
+            s3.delete_object(Bucket='team-context-records', Key=key)
     dynamodb.put_item(TableName='team-context-sync', Item={'connection_id': {'S': connection}, 'count': {'N': str(len(records))}})
 
 
@@ -41,24 +77,8 @@ def search(query):
 
 
 def remove_public_source(connection):
-    match = re.fullmatch(r'(github|gitlab):([a-z0-9_.-]+(?:/[a-z0-9_.-]+)+)', connection)
-    if not match or '..' in match.group(2):
-        raise ValueError('Invalid public source')
-    kind = 'pr' if match.group(1) == 'github' else 'mr'
-    pattern = re.compile(re.escape(connection + ':' + kind + ':') + r'[1-9][0-9]*')
+    keys = _source_keys(_source_pattern(connection))
     s3, db = clients()
-    keys = []
-    for page in s3.get_paginator('list_objects_v2').paginate(Bucket='team-context-records'):
-        for item in page.get('Contents', []):
-            key = item['Key']
-            if key.startswith('private/'):
-                continue
-            record = json.loads(s3.get_object(Bucket='team-context-records', Key=key)['Body'].read())
-            if not isinstance(record, dict):
-                continue
-            record_id = record.get('id')
-            if record.get('visibility') == 'public' and isinstance(record_id, str) and pattern.fullmatch(record_id) and key == hashlib.sha256(record_id.encode()).hexdigest() + '.json':
-                keys.append(key)
     for key in keys:
         s3.delete_object(Bucket='team-context-records', Key=key)
     db.delete_item(TableName='team-context-sync', Key={'connection_id': {'S': connection}})
@@ -77,7 +97,7 @@ def cleanup_unavailable():
             record_id = record.get('id')
             if record.get('visibility') != 'public' or not isinstance(record_id, str):
                 continue
-            if key != hashlib.sha256(record_id.encode()).hexdigest() + '.json':
+            if key != _record_key(record_id):
                 continue
             if status(record) == 'unavailable':
                 candidates.append(key)
