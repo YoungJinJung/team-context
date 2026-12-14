@@ -183,7 +183,7 @@ npx stryker run
 
 The COA identity tests and complete mutation gate require Python 3.12 or newer and the `coa` dependency group. `uv sync --no-install-project --all-extras --python 3.12` installs it from the pinned COA v0.3.11 source. The Python 3.11 local prototype does not include this optional adapter.
 
-CI requires a backend mutation score of at least 90%, calculated as killed mutants divided by all mutants; tool errors are not counted as kills. UI scripts moved into `ui/` have their own gate: `npm test` loads `index.html` and each script into jsdom with a fake `fetch`, so no request reaches a server or provider, and Stryker fails CI below a 90% mutation score. So far the Atlassian, GitHub and GitLab scripts have moved; the Teams, Linear, search and source scripts are still inline in `index.html` and untested until they move ([issue #59](https://github.com/YoungJinJung/team-context/issues/59)). Mocked OAuth tests do not replace testing against a real provider registration.
+CI requires a backend mutation score of at least 90%, calculated as killed mutants divided by all mutants; tool errors are not counted as kills. UI scripts moved into `ui/` have their own gate: `npm test` loads `index.html` and each script into jsdom with a fake `fetch`, so no request reaches a server or provider, and Stryker fails CI below a 90% mutation score. So far the Atlassian, GitHub, GitLab, Teams and Linear scripts have moved; the search and source scripts are still inline in `index.html` and untested until they move ([issue #59](https://github.com/YoungJinJung/team-context/issues/59)). Mocked OAuth tests do not replace testing against a real provider registration.
 
 ## Roadmap and contributions
 

@@ -33,7 +33,7 @@ def test_get_routes(client):
     assert response.status == 200 and b'<html' in data
     assert response.getheader('Content-Type') == 'text/html; charset=utf-8'
     assert response.getheader('X-Content-Type-Options') == 'nosniff'
-    for name, marker in [('atlassian', b'atlassianStatus'), ('github', b'githubStatus'), ('gitlab', b'gitlabStatus')]:
+    for name, marker in [('atlassian', b'atlassianStatus'), ('github', b'githubStatus'), ('gitlab', b'gitlabStatus'), ('teams', b'teamsStatus'), ('linear', b'linearStatus')]:
         response, data = request(client, 'GET', f'/ui/{name}.js')
         assert response.status == 200 and marker in data
         assert response.getheader('Content-Type') == 'text/javascript; charset=utf-8'
