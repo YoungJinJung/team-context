@@ -225,6 +225,27 @@ for (const host of HOSTS) {
     assert.equal(view.$('results').children.length, 0);
   });
 
+  test(`${host.name} source file collection posts the trimmed folder`, async () => {
+    const view = await page({ [url('files/collect')]: () => ({ body: { count: 12 } }) });
+    view.$('folder').value = ' docs/guide ';
+    view.$('files-collect').click();
+    await settle();
+    const call = view.calls.at(-1);
+    assert.deepEqual({ ...call.options, body: JSON.parse(call.options.body) }, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: { [host.param]: host.value, folder: 'docs/guide' } });
+    assert.equal(view.status(), '12개 소스 파일을 로컬에 수집했습니다.');
+    assert.equal(view.$('files-collect').disabled, false);
+  });
+
+  test(`${host.name} source file search renders only ${host.origin} links`, async () => {
+    const view = await page({ [searchUrl('a%26b').replace('/private/', '/files/')]: () => ({ body: { items } }) });
+    view.$('private-query').value = 'a&b';
+    view.$('files-search').click();
+    await settle();
+    assert.deepEqual(view.links(), expected);
+    assert.equal(view.status(), '7개 소스 파일을 찾았습니다.');
+    assert.equal(view.$('files-search').disabled, false);
+  });
+
   // A response, error or network failure that arrives after disconnect must not render or change the status.
   const actions = [
     ['collect', url('private/collect'), (view) => view.$('private-collect').click(), { body: { count: 3 } }],

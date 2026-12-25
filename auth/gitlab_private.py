@@ -14,12 +14,17 @@ from storage import clients
 MAX_BYTES = 2 * 1024 * 1024
 
 
-def _get(token, path):
+class ResponseTooLarge(ValueError):
+    pass
+
+
+def _get(token, path, limit=None):
+    limit = limit or MAX_BYTES
     request = urllib.request.Request(hosts.api('gitlab') + '/' + path, headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/json', 'User-Agent': 'team-context-mvp'})
     with open_url(request) as response:
-        body = response.read(MAX_BYTES + 1)
-    if len(body) > MAX_BYTES:
-        raise ValueError('GitLab response too large')
+        body = response.read(limit + 1)
+    if len(body) > limit:
+        raise ResponseTooLarge('GitLab response too large')
     return json.loads(body)
 
 

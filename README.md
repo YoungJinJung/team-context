@@ -20,14 +20,14 @@ An experimental [COA runtime gateway restriction patch](docs/coa-runtime-lockdow
 
 | Source | Available in the local prototype | Not available yet |
 | --- | --- | --- |
-| GitHub.com | Collect and search public pull requests. Use a GitHub App to collect private PRs and recheck the requester’s access and original content when searching. | Collect source files; automatically synchronize deletions and permission changes. |
-| GitLab.com | Collect and search public merge requests. Use OAuth to collect private merge requests and recheck the requester's access and the original content when searching. | Collect source files; automatically synchronize deletions and permission changes. |
+| GitHub.com | Collect and search public pull requests. Use a GitHub App to collect private PRs and source files and recheck the requester’s access and original content when searching. | Automatically synchronize deletions and permission changes. |
+| GitLab.com | Collect and search public merge requests. Use OAuth to collect private merge requests and source files and recheck the requester's access and the original content when searching. | Automatically synchronize deletions and permission changes. |
 | Linear | Connect with OAuth, preview teams and issues, and collect a selected team's issues privately. Search rechecks the requester's team access and each matching issue. | Automatically synchronize deletions and permission changes. |
 | Microsoft Teams | Connect with Microsoft Entra OAuth and preview teams and channels (up to 10 pages per request). With message access enabled, preview a standard channel's messages, collect its messages and thread replies privately, and search them with the channel and each message rechecked. | Collect private or shared channels and chats; automatically synchronize deletions and permission changes. |
 | Jira and Confluence | Connect with Atlassian OAuth and preview accessible sites and granted product scopes. Collect a Jira project's issues or a Confluence space's pages privately and search them with the project or space and each item rechecked. | Synchronize changes automatically; collect personal spaces, comments and attachments. |
-| GitHub Enterprise and self-hosted GitLab | Planned. | Trusted host configuration and connector support. |
+| GitHub Enterprise and self-hosted GitLab | Point the private GitHub or GitLab connection at one [administrator-configured host](#github-enterprise-and-self-hosted-gitlab). | Verify against a real server; support several hosts at once. |
 
-Public search rechecks each matching original anonymously before returning it. Private GitHub, GitLab, Linear, Jira, Confluence and Teams search check the repository, project, team, space or channel and each matching PR, MR, issue, page or message with the current user's token. These checks can add latency and API calls; they cannot prevent a source from changing immediately after verification. Stored private snapshots are not automatically deleted when access is revoked. This local approach is not a production authorization boundary.
+Public search rechecks each matching original anonymously before returning it. Private GitHub, GitLab, Linear, Jira, Confluence and Teams search check the repository, project, team, space or channel and each matching PR, MR, file, issue, page or message with the current user's token. These checks can add latency and API calls; they cannot prevent a source from changing immediately after verification. Stored private snapshots are not automatically deleted when access is revoked. This local approach is not a production authorization boundary.
 
 Each public collector reads up to 100 pages and fails if the final page is full. Collecting a source again replaces its records: after the new records are written, stored records that no longer appear in the source's listing are deleted, and only then is the source count updated. If a run is interrupted, the previous count stays and the next run finishes the cleanup; search still rechecks every record against the source before returning it. Explicit cleanup checks for 404/410 responses before deleting inaccessible local public records across all sources without collecting again. Source counts reflect the last completed collection, not live counts.
 
@@ -80,8 +80,8 @@ The prototype does not ask users to paste personal access tokens. OAuth sessions
 
 | Provider | Configuration | Current use |
 | --- | --- | --- |
-| GitLab.com | Register a non-confidential OAuth app with `read_api` and callback `http://127.0.0.1:8765/oauth/gitlab/callback`. Set `GITLAB_CLIENT_ID`. | Private MR preview, collection, and requester-checked search. |
-| GitHub.com | Install a GitHub App with read access to pull requests and callback `http://127.0.0.1:8765/oauth/github/callback`. Set `GITHUB_CLIENT_ID` and `GITHUB_APP_SECRET_ID`. | Private PR preview, collection, and requester-checked search. The app client secret is stored server-side; it is not a personal access token. |
+| GitLab.com | Register a non-confidential OAuth app with `read_api` and callback `http://127.0.0.1:8765/oauth/gitlab/callback`. Set `GITLAB_CLIENT_ID`. | Private MR preview, and requester-checked collection and search of merge requests and source files. |
+| GitHub.com | Install a GitHub App with read access to pull requests, and to contents if you collect source files, and callback `http://127.0.0.1:8765/oauth/github/callback`. Set `GITHUB_CLIENT_ID` and `GITHUB_APP_SECRET_ID`. | Private PR preview, and requester-checked collection and search of pull requests and source files. The app client secret is stored server-side; it is not a personal access token. |
 | Linear | Register an OAuth app with callback `http://127.0.0.1:8765/oauth/linear/callback`. Set `LINEAR_CLIENT_ID`. | Team and issue preview, private issue collection and search. |
 | Microsoft Teams | Register an Entra public client with delegated `Team.ReadBasic.All`, `Channel.ReadBasic.All`, and `offline_access`. Set `TEAMS_CLIENT_ID` and register `http://127.0.0.1:8765/oauth/teams/callback` in the app manifest. | Team and channel preview; organization policies may require administrator consent. |
 | Jira and Confluence | Register an Atlassian OAuth 2.0 (3LO) app with `read:jira-work`, `read:space:confluence`, `read:page:confluence`, and `offline_access`. Set `ATLASSIAN_CLIENT_ID` and the Secrets Manager reference `ATLASSIAN_APP_SECRET_ID` for an app client secret, and use callback `http://127.0.0.1:8765/oauth/atlassian/callback`. | Site and granted scope preview, plus private Jira project and Confluence space collection and search; site access does not guarantee access to individual documents or tickets. |
@@ -119,6 +119,18 @@ This has not been run against a real GitHub Enterprise or self-hosted GitLab ser
 ## Private snapshots
 
 GitHub private PR snapshots use a separate local S3 key space keyed by immutable repository ID. Collection checks the current user’s repository access, reads up to ten data pages plus an empty confirmation page, and commits a snapshot only after the full read succeeds. Search rechecks the requester’s repository access and every matching original PR. Snapshots larger than 2 MiB are rejected. These local snapshots are not automatically cleaned up.
+
+### Source file snapshots
+
+Files on the default branch of a GitHub repository or GitLab project can be collected, optionally from one folder, into `private/<provider>/files/<repository or project ID>.json`, next to the pull or merge request snapshots of the same host. Files are never public records and the MCP server cannot return them.
+
+- **What is collected:** regular UTF-8 files up to 64 KiB with a known document or source code extension, listed as `EXTENSIONS` in `auth/source_files.py`. Symbolic links, submodules, binary files and files without an extension are skipped.
+- **Limits:** at most 300 files and a 2 MiB snapshot. A larger selection is refused, not truncated, so select a folder. Collection sends one request per file and blocks other collections while it runs.
+- **Secrets:** a file containing a private key block or a recognizable AWS, GitHub, GitLab or Slack credential is skipped, as are `json`, `yaml`, `yml` and `toml` files whose name contains `secret` or `credential`. This is best effort. Other passwords and tokens in source files are collected, so do not collect a repository you know contains them.
+- **Search:** the requester's own token must reach the repository before the snapshot is read. Each matching file is then read again with that token and returned only if its path, blob ID and text are unchanged. A file that was deleted, moved, changed or hidden is not returned. A provider error fails the search. The result links to the first matching line.
+- **Changes and deletion:** collecting again replaces the whole snapshot, so deleted files disappear from storage. Until then the old content stays in the snapshot, although search does not return it. Collecting another folder replaces the previous folder.
+
+`scripts.private_snapshots` lists, removes and prunes these snapshots together with the pull or merge request snapshot of the same ID. They cannot be exported to COA.
 
 ### Jira snapshots
 
@@ -205,6 +217,6 @@ CI requires a backend mutation score of at least 90%, calculated as killed mutan
 
 ## Roadmap and contributions
 
-The next steps include automated private snapshot retention and cleanup, self-hosted source support, collection of private Teams channels and chats, source permission and deletion synchronization, a pluggable authorization contract, authenticated multi-user MCP, AWS deployment, and COA integration. Browse the [open issues](https://github.com/YoungJinJung/team-context/issues) for current work and limitations.
+The next steps include automated private snapshot retention and cleanup, collection of private Teams channels and chats, source permission and deletion synchronization, a pluggable authorization contract, authenticated multi-user MCP, AWS deployment, and COA integration. Browse the [open issues](https://github.com/YoungJinJung/team-context/issues) for current work and limitations.
 
 The current public connector contract and development workflow are documented in the [connector guide](docs/connectors.md). Contributions should include tests for new behavior and describe what was validated. The project is licensed under the [MIT License](LICENSE); AWS service icons are attributed separately in [docs/assets](docs/assets/README.md).

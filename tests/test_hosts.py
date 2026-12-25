@@ -120,7 +120,7 @@ def test_the_same_id_on_another_host_is_another_snapshot(monkeypatch, provider, 
         assert private_snapshots.list_ids(provider) == [42]
         s3.get_paginator.return_value.paginate.assert_called_with(Bucket='team-context-records', Prefix=f'private/{provider}/code.example.com/')
         private_snapshots.remove(42, provider)
-        s3.delete_object.assert_called_once_with(Bucket='team-context-records', Key=private)
+        assert [call.kwargs['Key'] for call in s3.delete_object.call_args_list] == [private, f'private/{provider}/code.example.com/files/42.json']
         monkeypatch.delenv(provider.upper() + '_HOST')
         assert private_snapshots.list_ids(provider) == [42]
 
