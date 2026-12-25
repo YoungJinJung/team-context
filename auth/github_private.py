@@ -18,8 +18,14 @@ MAX_BYTES = 2 * 1024 * 1024
 def _get(token, path, limit=None):
     limit = limit or MAX_BYTES
     request = urllib.request.Request(hosts.api('github') + '/' + path, headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json', 'User-Agent': 'team-context-mvp'})
-    with open_url(request) as response:
-        body = response.read(limit + 1)
+    try:
+        with open_url(request) as response:
+            body = response.read(limit + 1)
+    except urllib.error.HTTPError as error:
+        # GitHub also answers 403 over a rate limit. Search must fail then, not treat the item as hidden.
+        if error.code == 403 and (error.headers.get('x-ratelimit-remaining') == '0' or error.headers.get('retry-after') or b'rate limit' in error.read(65536).lower()):
+            raise OSError('GitHub rate limit exceeded') from None
+        raise
     if len(body) > limit:
         raise ValueError('GitHub response too large')
     return json.loads(body)

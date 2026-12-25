@@ -263,3 +263,35 @@ def test_repository_metadata_error_is_precise_and_does_not_echo_response():
         with pytest.raises(ValueError,match='^Invalid repository$') as error:
             private._repository('token','a/b')
     assert 'secret' not in str(error.value)
+
+
+def forbidden(headers, body=b'{"message":"Resource not accessible by integration"}', code=403):
+    from email.message import Message
+    message = Message()
+    for name, value in headers.items(): message[name] = value
+    return HTTPError('https://api.github.com/repos/a/b', code, 'private', message, io.BytesIO(body))
+
+
+@pytest.mark.parametrize('arguments', [
+    [{'X-RateLimit-Remaining': '0'}],
+    [{'Retry-After': '60'}],
+    [{}, b'{"message":"You have exceeded a secondary Rate Limit."}'],
+])
+def test_rate_limit_is_an_error_not_a_hidden_item(arguments):
+    with patch('auth.github_private.open_url', side_effect=forbidden(*arguments)):
+        with pytest.raises(OSError, match='^GitHub rate limit exceeded$') as raised: private._get('t', 'repos/a/b')
+    assert not isinstance(raised.value, HTTPError)
+
+
+@pytest.mark.parametrize('headers,code', [({'X-RateLimit-Remaining': '10'}, 403), ({}, 403), ({'X-RateLimit-Remaining': '0'}, 404)])
+def test_other_refusals_keep_their_status(headers, code):
+    error = forbidden(headers, code=code)
+    with patch('auth.github_private.open_url', side_effect=error):
+        with pytest.raises(HTTPError) as raised: private._get('t', 'repos/a/b')
+    assert raised.value is error
+
+
+def test_rate_limited_search_fails_instead_of_returning_no_results():
+    repository = io.BytesIO(b'{"id":42,"full_name":"a/b"}')
+    with patch('auth.github_private.clients', return_value=(s3_with(snapshot()), Mock())), patch('auth.github_private.open_url', side_effect=[repository, forbidden({'X-RateLimit-Remaining': '0'})]):
+        with pytest.raises(OSError, match='rate limit'): private.search('t', 'a/b', 'secret title')
