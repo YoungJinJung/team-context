@@ -1,4 +1,4 @@
-"""Collect and revalidate a private GitLab.com project snapshot for one requester."""
+"""Collect and revalidate a private GitLab project snapshot for one requester."""
 from contextlib import closing
 import json
 import urllib.error
@@ -6,6 +6,7 @@ import urllib.parse
 import urllib.request
 
 from botocore.exceptions import ClientError
+from auth import hosts
 from auth.transport import open_url
 from connectors.gitlab import connection_id
 from storage import clients
@@ -14,7 +15,7 @@ MAX_BYTES = 2 * 1024 * 1024
 
 
 def _get(token, path):
-    request = urllib.request.Request('https://gitlab.com/api/v4/' + path, headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/json', 'User-Agent': 'team-context-mvp'})
+    request = urllib.request.Request(hosts.api('gitlab') + '/' + path, headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/json', 'User-Agent': 'team-context-mvp'})
     with open_url(request) as response:
         body = response.read(MAX_BYTES + 1)
     if len(body) > MAX_BYTES:
@@ -44,7 +45,7 @@ def _record(item, project_id, project):
     if not all(isinstance(item.get(field), str) for field in ('title', 'web_url', 'updated_at')) or 'description' not in item or not isinstance(item['description'], (str, type(None))):
         raise ValueError('Invalid merge request')
     parsed_url = urllib.parse.urlsplit(item['web_url'])
-    if parsed_url.scheme != 'https' or parsed_url.netloc != 'gitlab.com' or parsed_url.path != f"/{project}/-/merge_requests/{item['iid']}" or parsed_url.query or parsed_url.fragment or parsed_url.geturl() != item['web_url']:
+    if parsed_url.scheme != 'https' or parsed_url.netloc != hosts.host('gitlab') or parsed_url.path != f"/{project}/-/merge_requests/{item['iid']}" or parsed_url.query or parsed_url.fragment or parsed_url.geturl() != item['web_url']:
         raise ValueError('Invalid merge request URL')
     return {'iid': item['iid'], 'project_id': project_id, 'title': item['title'], 'url': item['web_url'], 'updated_at': item['updated_at'], 'body': item.get('description') or ''}
 
@@ -52,7 +53,7 @@ def _record(item, project_id, project):
 def _key(project_id):
     if not _positive(project_id):
         raise ValueError('Invalid project')
-    return f'private/gitlab/{project_id}.json'
+    return hosts.snapshot_prefix('gitlab') + f'{project_id}.json'
 
 
 def collect(token, project):

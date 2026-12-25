@@ -12,6 +12,7 @@ from pathlib import Path
 import connectors
 from storage import persist, search, remove_public_source, cleanup_unavailable, list_public_sources
 from auth.sessions import Sessions, prune_expired
+from auth import hosts
 from auth.providers import PROVIDERS
 from auth import atlassian_preview, confluence_private, github_private, jira_private, linear_private, teams_private
 from auth import linear_preview, teams, teams_preview, gitlab, gitlab_preview, gitlab_private, github, github_preview
@@ -78,6 +79,8 @@ class Handler(BaseHTTPRequestHandler):
             status = {"connected": globals()[provider.session_name].connected(self.cookie(provider.cookie))}
             if provider.id == "teams" and teams.messages_enabled():
                 status["messagesEnabled"] = True
+            if provider.id in hosts.DEFAULTS:
+                status["host"] = hosts.host(provider.id)
             return self.send(200, status)
         except (OSError, BotoCoreError, ClientError, KeyError, TypeError):
             message = "Unable to read connection status" if provider.id == "linear" else f"Unable to load {provider.display_name} data"

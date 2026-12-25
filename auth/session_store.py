@@ -3,6 +3,7 @@ import hashlib
 import re
 import time
 from storage import clients
+from auth import hosts
 from auth.providers import PROVIDERS
 
 KEY = re.compile(r'session:(?:[a-z][a-z0-9-]*:)?[0-9a-f]{64}')
@@ -13,6 +14,9 @@ def _key(session, namespace=None):
         raise ValueError('Invalid namespace')
     if not isinstance(session, str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}', session):
         return None
+    if namespace in hosts.DEFAULTS and not hosts.is_default(namespace):
+        # A credential belongs to the host that issued it, so another configured host never finds it.
+        session = hosts.host(namespace) + ':' + session
     prefix = 'session:' if namespace is None else 'session:' + namespace + ':'
     return prefix + hashlib.sha256(session.encode()).hexdigest()
 

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from botocore.exceptions import ClientError
 
+from auth import hosts
 from auth.gitlab_private import _key as gitlab_key
 from auth.github_private import _key as github_key
 from storage import clients
@@ -25,7 +26,7 @@ def _provider(value):
 
 
 def _snapshots(s3, provider):
-    prefix = f'private/{provider}/'
+    prefix = hosts.snapshot_prefix(provider)
     pattern = re.compile(re.escape(prefix) + r'([1-9][0-9]{0,18})\.json')
     pages = s3.get_paginator('list_objects_v2').paginate(Bucket=BUCKET, Prefix=prefix)
     for page in pages:

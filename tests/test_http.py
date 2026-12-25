@@ -468,7 +468,7 @@ def test_gitlab_oauth_and_private_preview_routes(client):
         sessions.complete.assert_called_once_with('gitlab-cookie', 's', 'c')
         sessions.connected.return_value = True
         response, data = request(client, 'GET', '/api/gitlab/status', headers=cookie)
-        assert response.status == 200 and json.loads(data) == {'connected': True}
+        assert response.status == 200 and json.loads(data) == {'connected': True, 'host': 'gitlab.com'}
         sessions.use.return_value = [{'title':'private','url':'https://gitlab.com/a/b'}]
         response, data = request(client, 'GET', '/api/gitlab/preview?project=a%2Fb', headers=cookie)
         assert response.status == 200 and json.loads(data) == {'items':[{'title':'private','url':'https://gitlab.com/a/b'}]}
@@ -549,7 +549,10 @@ def test_github_oauth_and_private_preview_routes(client):
         sessions.complete.assert_called_once_with('github-cookie', 's', 'c')
         sessions.connected.return_value = True
         response, data = request(client, 'GET', '/api/github/status', headers=cookie)
-        assert response.status == 200 and json.loads(data) == {'connected': True}
+        assert response.status == 200 and json.loads(data) == {'connected': True, 'host': 'github.com'}
+        with patch.dict('os.environ', {'GITHUB_HOST': 'ghe.example.com'}):
+            response, data = request(client, 'GET', '/api/github/status', headers=cookie)
+            assert json.loads(data) == {'connected': True, 'host': 'ghe.example.com'}
         sessions.use.return_value = [{'title':'private','url':'https://github.com/a/b'}]
         response, data = request(client, 'GET', '/api/github/preview?repository=a%2Fb', headers=cookie)
         assert response.status == 200 and json.loads(data) == {'items':[{'title':'private','url':'https://github.com/a/b'}]}
@@ -846,7 +849,7 @@ def test_start_checks_the_current_providers_session_before_replacement(client, p
 def test_namespaced_status_allows_query_but_linear_preserves_exact_path(client):
     with patch('app.GITHUB_SESSIONS.connected', return_value=True):
         response, data = request(client, 'GET', '/api/github/status?unused=1', headers={'Host': '127.0.0.1:8765'})
-        assert response.status == 200 and json.loads(data) == {'connected': True}
+        assert response.status == 200 and json.loads(data) == {'connected': True, 'host': 'github.com'}
     response, _ = request(client, 'GET', '/api/linear/status?unused=1')
     assert response.status == 404
 
@@ -920,7 +923,8 @@ def test_atlassian_oauth_config_and_denial_fail_closed(client):
 def test_status_uses_own_provider_cookie(client, provider, session_name, cookie_name):
     with patch('app.' + session_name + '.connected', side_effect=lambda value: value == 'own') as connected:
         response, data = request(client, 'GET', f'/api/{provider}/status', headers={'Host':'127.0.0.1:8765', 'Cookie':cookie_name + '=own'})
-        assert response.status == 200 and json.loads(data) == {'connected':True}
+        host = {'host': provider + '.com'} if provider in ('github', 'gitlab') else {}
+        assert response.status == 200 and json.loads(data) == {'connected':True, **host}
         connected.assert_called_once_with('own')
 
 

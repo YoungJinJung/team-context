@@ -6,8 +6,8 @@ Team Context는 업무 도구별 데이터를 공통 형태로 연결하려는 �
 
 | 공급자 | 현재 동작 | 아직 없는 기능 |
 | --- | --- | --- |
-| GitHub.com | 공개 PR 수집·검색, GitHub App 사용자 OAuth와 비공개 PR 로컬 수집·권한 재확인 검색 | 소스 파일 수집, GitHub Enterprise, 자동 권한·삭제 전파 |
-| GitLab.com | 공개 MR 수집·검색, OAuth PKCE, 비공개 MR 로컬 수집·권한 재확인 검색 | 소스 파일 수집, 자체 호스팅, 자동 권한·삭제 전파 |
+| GitHub.com | 공개 PR 수집·검색, GitHub App 사용자 OAuth와 비공개 PR 로컬 수집·권한 재확인 검색, 관리자가 지정한 GitHub Enterprise 호스트(`GITHUB_HOST`) | 소스 파일 수집, GitHub Enterprise 실서버 검증, 자동 권한·삭제 전파 |
+| GitLab.com | 공개 MR 수집·검색, OAuth PKCE, 비공개 MR 로컬 수집·권한 재확인 검색, 관리자가 지정한 자체 호스팅 GitLab 호스트(`GITLAB_HOST`) | 소스 파일 수집, 자체 호스팅 실서버 검증, 자동 권한·삭제 전파 |
 | Linear | OAuth PKCE, 팀·이슈 미리보기, 선택한 팀의 비공개 이슈 로컬 수집·권한 재확인 검색 | 자동 권한·삭제 전파 |
 | Microsoft Teams | Entra OAuth PKCE, 팀·채널 미리보기(요청당 최대 10페이지), 표준 채널 메시지 미리보기와 메시지·스레드 답글 비공개 로컬 수집·권한 재확인 검색(옵션) | 비공개·공유 채널과 채팅 수집, 자동 권한·삭제 전파 |
 | Jira · Confluence | Atlassian 3LO OAuth, 접근 가능한 사이트와 제품별 부여 범위 미리보기, Jira 프로젝트 이슈와 Confluence 스페이스 페이지의 비공개 로컬 수집·권한 재확인 검색 | 변경 자동 동기화, 개인 스페이스·댓글·첨부 수집 |

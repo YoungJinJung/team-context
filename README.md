@@ -96,7 +96,25 @@ For Teams message previews in a test tenant, set `TEAMS_ENABLE_MESSAGE_PREVIEW=1
 
 A GitHub App user token is limited by both the app installation and the user’s permissions. The Teams list does not include host teams for shared channels unless the user is a direct member.
 
-This fake secret cannot authenticate with GitHub. Provider tokens refresh after an HTTP 401. Refreshes are serialized within one process. If a refresh fails because another process already rotated the pair, the server rereads the vault and uses the stored pair. If storing a renewed pair fails, the old pair stays in the vault; Linear returns the same replacement when that refresh token is retried within 30 minutes of the successful refresh, but providers without such a window need the user to reconnect. Disconnect first asks Linear or GitLab.com to revoke the stored access and refresh tokens, and asks GitHub to delete the user's app authorization, which deletes every token of the app for that user. GitHub refuses an expired access token, so the server renews the pair once and retries with the new token. The local token is deleted even if revocation fails; the response's `revoked` field says whether the provider confirmed it. Teams and Atlassian disconnects only delete the local token, so revoke the app in the provider's settings; Entra ID and Atlassian offer no per-token revocation for these apps. Session references expire after 30 days. Each server start deletes the vault secret behind every expired reference, then the reference itself, and a crash between the two steps is repaired on the next start.
+This fake secret cannot authenticate with GitHub. Provider tokens refresh after an HTTP 401. Refreshes are serialized within one process. If a refresh fails because another process already rotated the pair, the server rereads the vault and uses the stored pair. If storing a renewed pair fails, the old pair stays in the vault; Linear returns the same replacement when that refresh token is retried within 30 minutes of the successful refresh, but providers without such a window need the user to reconnect. Disconnect first asks Linear or GitLab to revoke the stored access and refresh tokens, and asks GitHub to delete the user's app authorization, which deletes every token of the app for that user. GitHub refuses an expired access token, so the server renews the pair once and retries with the new token. The local token is deleted even if revocation fails; the response's `revoked` field says whether the provider confirmed it. Teams and Atlassian disconnects only delete the local token, so revoke the app in the provider's settings; Entra ID and Atlassian offer no per-token revocation for these apps. Session references expire after 30 days. Each server start deletes the vault secret behind every expired reference, then the reference itself, and a crash between the two steps is repaired on the next start.
+
+### GitHub Enterprise and self-hosted GitLab
+
+The server administrator can point the private GitHub and GitLab connections at another host. Set `GITHUB_HOST` to a GitHub Enterprise Server name or a `*.ghe.com` name, or `GITLAB_HOST` to a self-hosted GitLab name, before starting the server:
+
+```sh
+GITHUB_HOST=ghe.example.com GITLAB_HOST=gitlab.example.com uv run --no-sync python app.py
+```
+
+Register the OAuth app or GitHub App on that host, with the same callback, and use its client ID and secret. The value is a DNS name without a scheme, port or path; the server refuses to start with anything else. A request or a user can never choose the host. Each provider has one trusted host at a time, so one server cannot use GitHub.com and GitHub Enterprise private repositories together.
+
+- Sign-in, token, API and revocation requests go only to the configured host, and redirects are never followed.
+- A session belongs to the host that issued it. After the host changes, users have to connect again, and the old token is not sent anywhere. Disconnect before changing the host if you want the old token revoked.
+- Snapshots of another host are stored under `private/github/<host>/` or `private/gitlab/<host>/`, because repository and project IDs repeat between hosts. The snapshot script manages the configured host's snapshots.
+- If the host uses a private certificate authority, set `SSL_CERT_FILE` to its CA bundle.
+- Public collection still reads only GitHub.com and GitLab.com. COA account linking and export also support only those two, and linking refuses to start when another host is configured.
+
+This has not been run against a real GitHub Enterprise or self-hosted GitLab server.
 
 ## Private snapshots
 
