@@ -118,6 +118,14 @@ This has not been run against a real GitHub Enterprise or self-hosted GitLab ser
 
 ## Private snapshots
 
+Every private search follows the same rules, whatever the provider:
+
+- **Access:** the requester's own token must reach the repository, project, team, space or channel before the snapshot is read, and must read every matching item again. The credentials that collected the snapshot are never used for a search. An item that the provider hides or no longer has, or that has changed, is dropped without a count or notice. Any other provider error, including a rate limit, fails the whole search with a fixed message, so an outage does not look like an empty result.
+- **Race:** access is confirmed for each item during the search, not at the moment the response arrives. Someone who loses access after an item is checked can still receive that item in that one response. The next search no longer returns it.
+- **Caching:** no permission or content check is remembered between searches. HTTP responses are sent with `Cache-Control: no-store`.
+- **Rate limits:** a search costs one or more calls for the scope and one for each matching item (Linear checks matches in batches), counted against the requester's own provider quota. It stops at 30 returned items, but matches that are dropped also cost a call. There is no automatic retry or wait. Use a more specific query, or search again after the provider's limit resets.
+- **Cleanup:** losing access does not delete the stored snapshot, because other requesters may still have access. It stays until someone collects again or an operator removes or prunes it with `scripts.private_snapshots`.
+
 GitHub private PR snapshots use a separate local S3 key space keyed by immutable repository ID. Collection checks the current user’s repository access, reads up to ten data pages plus an empty confirmation page, and commits a snapshot only after the full read succeeds. Search rechecks the requester’s repository access and every matching original PR. Snapshots larger than 2 MiB are rejected. These local snapshots are not automatically cleaned up.
 
 ### Source file snapshots
