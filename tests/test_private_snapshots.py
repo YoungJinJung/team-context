@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 import argparse
 import pytest
@@ -28,7 +29,7 @@ def test_remove_targets_only_exact_private_snapshot():
     s3=Mock()
     with patch('scripts.private_snapshots.clients',return_value=(s3,Mock())):
         snapshots.remove(42)
-    s3.delete_object.assert_called_once_with(Bucket='team-context-records',Key='private/gitlab/42.json')
+    assert [item.kwargs for item in s3.delete_object.call_args_list] == [{'Bucket':'team-context-records','Key':'private/gitlab/42.json'},{'Bucket':'team-context-records','Key':'private/gitlab/files/42.json'}]
     s3.get_paginator.assert_not_called()
 
 
@@ -95,7 +96,7 @@ def test_github_remove_targets_only_exact_key():
     s3=Mock()
     with patch('scripts.private_snapshots.clients',return_value=(s3,Mock())):
         snapshots.remove(42,'github')
-    s3.delete_object.assert_called_once_with(Bucket='team-context-records',Key='private/github/42.json')
+    assert [item.kwargs for item in s3.delete_object.call_args_list] == [{'Bucket':'team-context-records','Key':'private/github/42.json'},{'Bucket':'team-context-records','Key':'private/github/files/42.json'}]
 
 
 @pytest.mark.parametrize('provider',[None,'','GitHub','github/../gitlab','other'])
@@ -245,3 +246,19 @@ def test_prune_defaults_to_preview_and_excludes_exact_retention_boundary(capsys)
     clock.now.assert_called_once_with(timezone.utc)
     assert capsys.readouterr().out == '9\n'
     s3.delete_object.assert_not_called()
+
+
+def test_source_file_snapshots_are_listed_and_pruned_with_their_repository():
+    s3=Mock()
+    old=datetime.now(timezone.utc)-timedelta(days=9)
+    s3.get_paginator.return_value.paginate.return_value=[{'Contents':[
+        {'Key':'private/github/8.json','LastModified':old,'ETag':'"pulls"'},
+        {'Key':'private/github/files/8.json','LastModified':old,'ETag':'"files"'},
+        {'Key':'private/github/files/9.json','LastModified':old,'ETag':'"only"'},
+        {'Key':'private/github/other/7.json','LastModified':old,'ETag':'"other"'},
+        {'Key':'private/github/files/files/6.json','LastModified':old,'ETag':'"nested"'},
+    ]}]
+    with patch('scripts.private_snapshots.clients',return_value=(s3,Mock())):
+        assert snapshots.list_ids('github') == [8,9]
+        snapshots.prune(7,'github',confirm=True)
+    assert [item.kwargs['Key'] for item in s3.delete_object.call_args_list] == ['private/github/8.json','private/github/files/8.json','private/github/files/9.json']

@@ -1039,3 +1039,43 @@ def test_private_teams_rejects_bad_request_and_hides_errors(client, monkeypatch)
             use.side_effect = error
             response, data = request(client, 'GET', '/api/teams/private/search?team=t&channel=c&q=secret', headers=host)
             assert response.status == code and json.loads(data) == {'error': message}
+
+
+@pytest.mark.parametrize('provider,field', [('github', 'repository'), ('gitlab', 'project')])
+def test_source_file_routes_use_the_requester_and_hide_failures(client, provider, field):
+    from auth.source_files import LimitError
+    cookie = f'team_context_{provider}_session=viewer'
+    headers = {'Host': '127.0.0.1:8765', 'Origin': 'http://127.0.0.1:8765', 'Cookie': cookie}
+    collect_path, search_path = f'/api/{provider}/files/collect', f'/api/{provider}/files/search?{field}=a%2Fb&q=secret'
+    with patch(f'app.{provider.upper()}_SESSIONS.use', side_effect=lambda session, operation: operation(session + '-token')), patch('app.source_files.collect', return_value=2) as collect, patch('app.source_files.search', return_value=[{'title': 'a.md'}]) as search, patch('app.persist') as persist:
+        response, data = request(client, 'POST', collect_path, json.dumps({field: 'a/b', 'folder': 'docs'}), headers)
+        assert response.status == 200 and json.loads(data) == {'count': 2}
+        collect.assert_called_once_with(provider, 'viewer-token', 'a/b', 'docs')
+        request(client, 'POST', collect_path, json.dumps({field: 'a/b'}), headers)
+        assert collect.call_args.args == (provider, 'viewer-token', 'a/b', '')
+        response, data = request(client, 'GET', search_path, headers=headers)
+        assert response.status == 200 and json.loads(data) == {'items': [{'title': 'a.md'}]}
+        search.assert_called_once_with(provider, 'viewer-token', 'a/b', 'secret')
+        request(client, 'GET', f'/api/{provider}/files/search', headers=headers)
+        assert search.call_args.args == (provider, 'viewer-token', '', '')
+        persist.assert_not_called()
+        collect.side_effect = LimitError('Too many files. Select a folder.')
+        response, data = request(client, 'POST', collect_path, json.dumps({field: 'a/b'}), headers)
+        assert response.status == 400 and json.loads(data) == {'error': 'Too many files. Select a folder.'}
+    with patch(f'app.{provider.upper()}_SESSIONS.use') as use:
+        response, data = request(client, 'POST', collect_path, json.dumps({field: 'a/b'}), {**headers, 'Origin': 'https://evil.example'})
+        assert response.status == 403 and json.loads(data) == {'error': 'Invalid origin'}
+        response, data = request(client, 'POST', collect_path, json.dumps({field: 'a/b'}), {**headers, 'Host': 'evil.example'})
+        assert response.status == 403
+        response, data = request(client, 'GET', search_path, headers={**headers, 'Host': 'evil.example'})
+        assert response.status == 403 and json.loads(data) == {'error': 'Invalid host'}
+        for payload in ('', '{}', '[]', json.dumps({field: 3}), '{bad', 'x' * 4097):
+            response, data = request(client, 'POST', collect_path, payload, headers)
+            assert response.status == 400 and json.loads(data) == {'error': 'Private collection unavailable'}
+        use.assert_not_called()
+        for error, status, collected, searched in [(ValueError('secret'), 400, 'Private collection unavailable', 'Private search unavailable'), (OSError('secret'), 502, 'Unable to collect private data', 'Unable to search private data')]:
+            use.side_effect = error
+            response, data = request(client, 'POST', collect_path, json.dumps({field: 'a/b'}), headers)
+            assert response.status == status and json.loads(data) == {'error': collected}
+            response, data = request(client, 'GET', search_path, headers=headers)
+            assert response.status == status and json.loads(data) == {'error': searched}

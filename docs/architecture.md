@@ -36,13 +36,13 @@ COA의 권한 기능을 설치하는 것만으로 GitHub, GitLab, Jira, Confluen
 | 영역 | 현재 상태 | 범위와 한계 |
 | --- | --- | --- |
 | 로컬 실행 | 구현 | 단일 프로세스 HTTP 서버, AWS Emulator S3·DynamoDB·Secrets Manager. AWS 배포는 없음. |
-| 공개 GitHub/GitLab | 구현 | GitHub.com PR, GitLab.com MR 수집 및 익명 원본 재검증 검색. 소스 파일 자체는 수집하지 않음. |
-| GitLab.com 비공개 MR | 로컬 실험 | OAuth PKCE, 프로젝트 ID별 스냅샷, 조회자의 토큰으로 프로젝트·원본 재검증. 실제 조직 데이터를 AWS Emulator에 넣지 않음. |
-| GitHub.com 비공개 PR | 로컬 실험 | GitHub App 사용자 OAuth, 저장소 ID별 스냅샷, 조회자의 토큰으로 저장소·원본 재검증. 실제 조직 데이터를 AWS Emulator에 넣지 않음. |
+| 공개 GitHub/GitLab | 구현 | GitHub.com PR, GitLab.com MR 수집 및 익명 원본 재검증 검색. 공개 검색은 소스 파일을 수집하지 않음. |
+| GitLab 비공개 MR·소스 파일 | 로컬 실험 | OAuth PKCE, 프로젝트 ID별 스냅샷, 조회자의 토큰으로 프로젝트·원본 재검증. 실제 조직 데이터를 AWS Emulator에 넣지 않음. |
+| GitHub 비공개 PR·소스 파일 | 로컬 실험 | GitHub App 사용자 OAuth, 저장소 ID별 스냅샷, 조회자의 토큰으로 저장소·원본 재검증. 실제 조직 데이터를 AWS Emulator에 넣지 않음. |
 | MCP | 로컬 구현 | stdio로 공개 PR/MR 검색과 출처 반환. 비공개 자료와 다중 사용자 인증은 미구현. |
 | Linear · Microsoft Teams | 미리보기 | Linear 팀·이슈, Teams 팀·채널 및 선택한 표준 채널의 첫 메시지 페이지(옵션). 이슈 저장 및 Teams 메시지 동기화는 미구현. |
 | Jira · Confluence | 미리보기 | Atlassian OAuth로 사이트와 부여된 제품 범위를 확인. 문서·티켓 수집과 개별 항목 권한 검증은 미구현. |
-| 자체 호스팅 | 미구현 | GitHub Enterprise·자체 호스팅 GitLab 지원 예정. |
+| 자체 호스팅 | 로컬 실험 | 관리자가 지정한 GitHub Enterprise·자체 호스팅 GitLab 호스트 하나에 비공개 연결. 실서버 검증은 미완료. |
 | 인증·접근 | 로컬 실험 | 공급자별 세션과 로컬 토큰 저장. 운영용 사용자/테넌트 격리, 중앙 감사, 자동 권한·삭제 전파는 미구현. |
 | 온톨로지 · AWS 배포 | 미구현 | COA 연동, Neptune, OpenSearch, AWS IaC 및 배포는 미구현. |
 

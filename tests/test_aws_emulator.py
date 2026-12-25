@@ -941,3 +941,34 @@ def test_private_snapshot_removal_and_coa_withdrawal_touch_only_their_scope():
         for key in exported:
             s3.delete_object(Bucket=documents, Key=key)
         s3.delete_bucket(Bucket=documents)
+
+
+def test_source_file_snapshot_roundtrip_and_operator_removal():
+    import base64
+    from unittest.mock import patch
+    from urllib.error import HTTPError
+    from uuid import uuid4
+    from auth import source_files
+    from scripts import private_snapshots
+    initialize()
+    identifier = int(uuid4().hex[:10],16) or 1
+    text = {'value':'local file phrase'}
+    def provider(token,path,limit=None):
+        if token != 'allowed': raise HTTPError('https://api.github.com',404,'hidden',{},None)
+        if path == 'repos/a/b': return {'id':identifier,'full_name':'a/b'}
+        if '/git/trees/' in path: return {'truncated':False,'tree':[{'path':'docs/a.md','mode':'100644','size':17}]}
+        raw = text['value'].encode()
+        return {'type':'file','path':'docs/a.md','sha':hashlib.sha1(raw).hexdigest(),'encoding':'base64','content':base64.b64encode(raw).decode()}
+    with patch('auth.github_private._get',side_effect=provider):
+        try:
+            assert source_files.collect('github','allowed','a/b','docs') == 1
+            assert source_files.search('github','allowed','a/b','file phrase') == [{'title':'docs/a.md','url':'https://github.com/a/b/blob/HEAD/docs/a.md#L1'}]
+            with pytest.raises(HTTPError): source_files.search('github','other','a/b','file phrase')
+            text['value'] = 'changed file phrase'
+            assert source_files.search('github','allowed','a/b','file phrase') == []
+            assert identifier in private_snapshots.list_ids('github')
+        finally:
+            private_snapshots.remove(identifier,'github')
+        assert identifier not in private_snapshots.list_ids('github')
+        text['value'] = 'local file phrase'
+        assert source_files.search('github','allowed','a/b','file phrase') == []

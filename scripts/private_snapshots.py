@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from botocore.exceptions import ClientError
 
-from auth import hosts
+from auth import hosts, source_files
 from auth.gitlab_private import _key as gitlab_key
 from auth.github_private import _key as github_key
 from storage import clients
@@ -27,7 +27,7 @@ def _provider(value):
 
 def _snapshots(s3, provider):
     prefix = hosts.snapshot_prefix(provider)
-    pattern = re.compile(re.escape(prefix) + r'([1-9][0-9]{0,18})\.json')
+    pattern = re.compile(re.escape(prefix) + r'(?:files/)?([1-9][0-9]{0,18})\.json')
     pages = s3.get_paginator('list_objects_v2').paginate(Bucket=BUCKET, Prefix=prefix)
     for page in pages:
         for item in page.get('Contents', []):
@@ -39,7 +39,7 @@ def _snapshots(s3, provider):
 def list_ids(provider='gitlab'):
     provider = _provider(provider)
     s3, _ = clients()
-    return sorted(identifier for identifier, _ in _snapshots(s3, provider))
+    return sorted({identifier for identifier, _ in _snapshots(s3, provider)})
 
 
 def prune(older_than_days, provider, *, confirm=False):
@@ -69,9 +69,10 @@ def prune(older_than_days, provider, *, confirm=False):
 
 def remove(identifier, provider='gitlab'):
     provider = _provider(provider)
-    key = (gitlab_key if provider == 'gitlab' else github_key)(identifier)
+    keys = ((gitlab_key if provider == 'gitlab' else github_key)(identifier), source_files.key(provider, identifier))
     s3, _ = clients()
-    s3.delete_object(Bucket=BUCKET, Key=key)
+    for key in keys:
+        s3.delete_object(Bucket=BUCKET, Key=key)
 
 
 def retention_days(value):

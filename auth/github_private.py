@@ -15,11 +15,12 @@ from storage import clients
 MAX_BYTES = 2 * 1024 * 1024
 
 
-def _get(token, path):
+def _get(token, path, limit=None):
+    limit = limit or MAX_BYTES
     request = urllib.request.Request(hosts.api('github') + '/' + path, headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json', 'User-Agent': 'team-context-mvp'})
     with open_url(request) as response:
-        body = response.read(MAX_BYTES + 1)
-    if len(body) > MAX_BYTES:
+        body = response.read(limit + 1)
+    if len(body) > limit:
         raise ValueError('GitHub response too large')
     return json.loads(body)
 

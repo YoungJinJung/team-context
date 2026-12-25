@@ -12,7 +12,7 @@ from pathlib import Path
 import connectors
 from storage import persist, search, remove_public_source, cleanup_unavailable, list_public_sources
 from auth.sessions import Sessions, prune_expired
-from auth import hosts
+from auth import hosts, source_files
 from auth.providers import PROVIDERS
 from auth import atlassian_preview, confluence_private, github_private, jira_private, linear_private, teams_private
 from auth import linear_preview, teams, teams_preview, gitlab, gitlab_preview, gitlab_private, github, github_preview
@@ -45,6 +45,9 @@ def discover():
 UI_FILES = frozenset({"/ui/atlassian.js", "/ui/github.js", "/ui/gitlab.js", "/ui/teams.js", "/ui/linear.js", "/ui/local.js", "/ui/page.css"})
 # The page loads only these same-origin files and talks only to this server; nothing inline may run or style it.
 CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+# The request field that names the repository or project for each source file provider.
+FILE_SCOPES = {"github": "repository", "gitlab": "project"}
 
 class Handler(BaseHTTPRequestHandler):
     def send(self, status, data, content_type="application/json; charset=utf-8"):
@@ -139,6 +142,40 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def files_search(self, provider, query):
+        if self.headers.get("Host") != "127.0.0.1:8765":
+            return self.send(403, {"error": "Invalid host"})
+        params = urllib.parse.parse_qs(query)
+        name, text = (params.get(key, [""])[0] for key in (FILE_SCOPES[provider.id], "q"))
+        try:
+            items = globals()[provider.session_name].use(self.cookie(provider.cookie), lambda token: source_files.search(provider.id, token, name, text))
+            return self.send(200, {"items": items})
+        except ValueError:
+            return self.send(400, {"error": "Private search unavailable"})
+        except (OSError, BotoCoreError, ClientError, KeyError, TypeError):
+            return self.send(502, {"error": "Unable to search private data"})
+
+    def files_collect(self, provider):
+        if self.headers.get("Host") != "127.0.0.1:8765" or self.headers.get("Origin") != "http://127.0.0.1:8765":
+            return self.send(403, {"error": "Invalid origin"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 4096:
+                raise ValueError("Invalid request size")
+            payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict) or not isinstance(payload.get(FILE_SCOPES[provider.id]), str):
+                raise ValueError("Invalid scope")
+            name, folder = payload[FILE_SCOPES[provider.id]], payload.get("folder", "")
+            with STORAGE_LOCK:
+                count = globals()[provider.session_name].use(self.cookie(provider.cookie), lambda token: source_files.collect(provider.id, token, name, folder))
+            return self.send(200, {"count": count})
+        except source_files.LimitError as error:
+            return self.send(400, {"error": str(error)})
+        except ValueError:
+            return self.send(400, {"error": "Private collection unavailable"})
+        except (OSError, BotoCoreError, ClientError, KeyError, TypeError):
+            return self.send(502, {"error": "Unable to collect private data"})
+
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
         for provider in PROVIDERS.values():
@@ -182,6 +219,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "Private search unavailable"})
             except (OSError, BotoCoreError, ClientError, KeyError, TypeError):
                 return self.send(502, {"error": "Unable to search private data"})
+        if parsed.path in ("/api/github/files/search", "/api/gitlab/files/search"):
+            return self.files_search(PROVIDERS[parsed.path.split("/")[2]], parsed.query)
         if parsed.path == "/api/jira/private/search":
             if self.headers.get("Host") != "127.0.0.1:8765":
                 return self.send(403, {"error": "Invalid host"})
@@ -359,6 +398,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "Private collection unavailable"})
             except (OSError, BotoCoreError, ClientError, KeyError, TypeError):
                 return self.send(502, {"error": "Unable to collect private data"})
+        if self.path in ("/api/github/files/collect", "/api/gitlab/files/collect"):
+            return self.files_collect(PROVIDERS[self.path.split("/")[2]])
         if self.path == "/api/jira/private/collect":
             if self.headers.get("Host") != "127.0.0.1:8765" or self.headers.get("Origin") != "http://127.0.0.1:8765":
                 return self.send(403, {"error": "Invalid origin"})
