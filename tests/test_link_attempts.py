@@ -336,3 +336,12 @@ def test_invalid_callback_principal_never_consumes_state(setup,principal):
     with pytest.raises(ValueError,match='^Invalid or expired account link$'):
         store.consume('Bearer invalid','github',state_of(result),result.browser_nonce)
     assert len(db.items)==1
+
+
+@pytest.mark.parametrize('provider',['github','gitlab'])
+def test_linking_refuses_an_enterprise_host(monkeypatch,provider):
+    monkeypatch.setenv(provider.upper()+'_HOST','code.example.com')
+    with pytest.raises(ValueError,match='^Account linking supports only github.com and gitlab.com$'):
+        LinkAttempts(Mock(),Mock(),Mock(),'attempts','key',{provider:CONFIG[provider]})
+    monkeypatch.setenv(provider.upper()+'_HOST',provider+'.com')
+    LinkAttempts(Mock(),Mock(),Mock(),'attempts','key',{provider:CONFIG[provider]})

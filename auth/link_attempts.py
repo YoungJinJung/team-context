@@ -8,7 +8,7 @@ import time
 from urllib.parse import urlsplit
 
 from botocore.exceptions import ClientError
-from auth import github, gitlab
+from auth import github, gitlab, hosts
 from auth.coa_identity import Principal, _nonempty
 
 
@@ -38,6 +38,9 @@ def _random_value(value):
 def _registration(provider, registration):
     if provider not in ('github', 'gitlab') or not isinstance(registration, tuple) or len(registration) != 2:
         raise ValueError('Invalid provider registration')
+    if not hosts.is_default(provider):
+        # LinkCompletion and the COA gate verify accounts only at github.com and gitlab.com.
+        raise ValueError('Account linking supports only github.com and gitlab.com')
     client_id, callback = registration
     if not isinstance(client_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,255}', client_id) or not _nonempty(callback):
         raise ValueError('Invalid provider registration')

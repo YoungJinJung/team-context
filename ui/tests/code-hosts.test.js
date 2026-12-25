@@ -9,13 +9,14 @@ const HOSTS = [
 ];
 
 for (const host of HOSTS) {
+  const trusted = host.origin.slice('https://'.length);
   const url = (path) => `/api/${host.id}/${path}`;
   const searchUrl = (query) => `${url('private/search')}?${host.param}=acme%2Fapp&q=${query}`;
   const previewUrl = `${url('preview')}?${host.param}=acme%2Fapp`;
   const items = [
     { title: 'Good', url: `${host.origin}/acme/app/pull/1` },
-    { title: 'Plain http', url: `http://${host.origin.slice(8)}/acme/app/pull/2` },
-    { title: 'Subdomain', url: `https://api.${host.origin.slice(8)}/x` },
+    { title: 'Plain http', url: `http://${trusted}/acme/app/pull/2` },
+    { title: 'Subdomain', url: `https://api.${trusted}/x` },
     { title: 'Lookalike', url: `${host.origin}.evil.example/x` },
     { title: 'Broken', url: 'not a url' },
     { title: 'Script', url: 'javascript:alert(1)' },
@@ -26,7 +27,7 @@ for (const host of HOSTS) {
   function backend(overrides = {}, connected = true) {
     return (path, options) => {
       if (path in overrides) return overrides[path](path, options);
-      if (path === url('status')) return { body: { connected } };
+      if (path === url('status')) return { body: { connected, host: trusted } };
       throw new Error('unexpected ' + path);
     };
   }
@@ -84,7 +85,7 @@ for (const host of HOSTS) {
     assert.deepEqual(view.assigned, [`${host.origin}/login/oauth/authorize?state=x`]);
   });
 
-  for (const [target, message] of [[`${host.origin}.evil.example/authorize`, '인증 주소가 올바르지 않습니다.'], [`http://${host.origin.slice(8)}/authorize`, '인증 주소가 올바르지 않습니다.'], ['not a url', 'Invalid URL']]) {
+  for (const [target, message] of [[`${host.origin}.evil.example/authorize`, '인증 주소가 올바르지 않습니다.'], [`http://${trusted}/authorize`, '인증 주소가 올바르지 않습니다.'], ['not a url', 'Invalid URL']]) {
     test(`${host.name} connect refuses ${target}`, async () => {
       const view = await page({ [url('start')]: () => ({ body: { url: target } }) });
       view.$('connect').click();
@@ -93,6 +94,32 @@ for (const host of HOSTS) {
       assert.match(view.status(), new RegExp(message));
     });
   }
+
+  test(`${host.name} trusts only the host the server is configured for`, async () => {
+    const enterprise = 'https://code.example.com';
+    let target = `${enterprise}/authorize`;
+    const body = { items: [{ title: 'Ours', url: `${enterprise}/acme/app/1` }, { title: 'Port', url: `${enterprise}:8443/acme/app/1` }, items[0]] };
+    const view = await page({
+      [url('status')]: () => ({ body: { connected: true, host: 'code.example.com' } }),
+      [url('start')]: () => ({ body: { url: target } }),
+      [searchUrl('x')]: () => ({ body }),
+      [previewUrl]: () => ({ body }),
+    });
+    view.$('connect').click();
+    await settle();
+    target = `${host.origin}/authorize`;
+    view.$('connect').click();
+    await settle();
+    assert.deepEqual(view.assigned, [`${enterprise}/authorize`]);
+    assert.equal(view.status(), '인증 주소가 올바르지 않습니다.');
+    view.$('private-query').value = 'x';
+    view.$('private-search').click();
+    await settle();
+    assert.deepEqual(view.links().map((link) => link[0]), ['Ours']);
+    submit(view);
+    await settle();
+    assert.deepEqual(view.links().map((link) => link[0]), ['Ours']);
+  });
 
   test(`${host.name} connect shows the server error`, async () => {
     const view = await page({ [url('start')]: () => ({ status: 503, body: { error: 'Set the client ID.' } }) });
@@ -104,7 +131,7 @@ for (const host of HOSTS) {
 
   test(`${host.name} disconnect clears results and rechecks the status`, async () => {
     let connected = true;
-    const view = await page({ [url('status')]: () => ({ body: { connected } }), [url('disconnect')]: () => { connected = false; return { body: {} }; } });
+    const view = await page({ [url('status')]: () => ({ body: { connected, host: trusted } }), [url('disconnect')]: () => { connected = false; return { body: {} }; } });
     stale(view);
     view.$('disconnect').click();
     await settle();
@@ -230,7 +257,7 @@ for (const host of HOSTS) {
     const view = await page({
       [searchUrl('')]: () => search.promise,
       [url('disconnect')]: () => ({ body: {} }),
-      [url('status')]: () => (++calls === 1 ? { body: { connected: true } } : recheck.promise),
+      [url('status')]: () => (++calls === 1 ? { body: { connected: true, host: trusted } } : recheck.promise),
     });
     view.$('private-search').click();
     view.$('disconnect').click();
@@ -239,7 +266,7 @@ for (const host of HOSTS) {
     await settle();
     assert.equal(view.$('results').children.length, 0);
     assert.equal(view.status(), `${host.name} 인증 완료`);
-    recheck.resolve({ body: { connected: false } });
+    recheck.resolve({ body: { connected: false, host: trusted } });
     await settle();
     assert.equal(view.status(), `${host.name} 미연결`);
   });
@@ -250,7 +277,7 @@ for (const host of HOSTS) {
     const view = await page({
       [searchUrl('')]: () => search.promise,
       [url('disconnect')]: () => ({ body: {} }),
-      [url('status')]: () => ({ body: { connected: ++calls === 1 } }),
+      [url('status')]: () => ({ body: { connected: ++calls === 1, host: trusted } }),
     });
     view.$('private-search').click();
     view.$('disconnect').click();
@@ -267,14 +294,14 @@ for (const host of HOSTS) {
     const view = await page({
       [searchUrl('')]: () => search.promise,
       [url('disconnect')]: () => ({ body: {} }),
-      [url('status')]: () => (++calls === 1 ? { body: { connected: true } } : recheck.promise),
+      [url('status')]: () => (++calls === 1 ? { body: { connected: true, host: trusted } } : recheck.promise),
     });
     view.$('disconnect').click();
     await settle();
     view.$('private-search').click();
     await settle();
     stale(view);
-    recheck.resolve({ body: { connected: false } });
+    recheck.resolve({ body: { connected: false, host: trusted } });
     await settle();
     assert.equal(view.$('results').children.length, 0);
     search.resolve({ body: { items } });
@@ -289,13 +316,13 @@ for (const host of HOSTS) {
     const view = await page({
       [searchUrl('')]: () => search.promise,
       [url('disconnect')]: () => ({ body: {} }),
-      [url('status')]: () => (++calls === 1 ? { body: { connected: true } } : recheck.promise),
+      [url('status')]: () => (++calls === 1 ? { body: { connected: true, host: trusted } } : recheck.promise),
     });
     view.$('disconnect').click();
     await settle();
     view.$('private-search').click();
     await settle();
-    recheck.resolve({ body: { connected: true } });
+    recheck.resolve({ body: { connected: true, host: trusted } });
     await settle();
     search.resolve({ body: { items } });
     await settle();

@@ -1,4 +1,4 @@
-"""Collect and revalidate GitHub.com private PR snapshots for one requester."""
+"""Collect and revalidate private GitHub PR snapshots for one requester."""
 from contextlib import closing
 import json
 import re
@@ -7,6 +7,7 @@ import urllib.parse
 import urllib.request
 
 from botocore.exceptions import ClientError
+from auth import hosts
 from auth.transport import open_url
 from connectors.github import connection_id
 from storage import clients
@@ -15,7 +16,7 @@ MAX_BYTES = 2 * 1024 * 1024
 
 
 def _get(token, path):
-    request = urllib.request.Request('https://api.github.com/' + path, headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json', 'User-Agent': 'team-context-mvp'})
+    request = urllib.request.Request(hosts.api('github') + '/' + path, headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json', 'User-Agent': 'team-context-mvp'})
     with open_url(request) as response:
         body = response.read(MAX_BYTES + 1)
     if len(body) > MAX_BYTES:
@@ -46,7 +47,7 @@ def _record(item, repository_id, repository):
     if not all(isinstance(item.get(field), str) for field in ('title', 'html_url', 'updated_at')) or 'body' not in item or not isinstance(item['body'], (str, type(None))):
         raise ValueError('Invalid pull request')
     url = urllib.parse.urlsplit(item['html_url'])
-    if url.scheme != 'https' or url.netloc != 'github.com' or url.path.lower() != f"/{repository}/pull/{item['number']}".lower() or url.query or url.fragment:
+    if url.scheme != 'https' or url.netloc != hosts.host('github') or url.path.lower() != f"/{repository}/pull/{item['number']}".lower() or url.query or url.fragment:
         raise ValueError('Invalid pull request URL')
     return {'number': item['number'], 'repository_id': repository_id, 'title': item['title'], 'url': item['html_url'], 'updated_at': item['updated_at'], 'body': item['body'] or ''}
 
@@ -54,7 +55,7 @@ def _record(item, repository_id, repository):
 def _key(repository_id):
     if not _positive(repository_id):
         raise ValueError('Invalid repository')
-    return f'private/github/{repository_id}.json'
+    return hosts.snapshot_prefix('github') + f'{repository_id}.json'
 
 
 def collect(token, repository):
