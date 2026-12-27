@@ -293,3 +293,60 @@ def test_message_preview_skips_system_message_before_text():
     pages = [{'id': CHANNEL_ID, 'membershipType': 'standard'}, {'value': [{'messageType': 'systemEventMessage'}, {'messageType': 'message', 'deletedDateTime': None, 'body': {'contentType': 'text', 'content': 'hello'}}]}]
     with patch('auth.teams_preview.open_url', side_effect=[Response(json.dumps(page).encode()) for page in pages]):
         assert teams_preview.messages('token', TEAM_ID, CHANNEL_ID) == [{'text': 'hello'}]
+
+
+def test_root_messages_include_only_safe_reply_ids():
+    body = {'contentType': 'text', 'content': 'Original'}
+    root = {'messageType': 'message', 'body': body}
+    channel = {'id': CHANNEL_ID, 'membershipType': 'standard'}
+    page = {'value': [{**root, 'id': '1616989510408'}, {**root, 'id': 'a/b'}]}
+    responses = [Response(json.dumps(payload).encode()) for payload in (channel, page)]
+    with patch('auth.teams_preview.open_url', side_effect=responses):
+        assert teams_preview.messages('token', TEAM_ID, CHANNEL_ID) == [
+            {'text': 'Original', 'id': '1616989510408'}, {'text': 'Original'},
+        ]
+
+
+def test_thread_replies_use_selected_parent_and_preserve_preview_limits():
+    parent = '1616989510408'
+    reply = {'id': '1616989753153', 'replyToId': parent, 'messageType': 'message',
+             'body': {'contentType': 'html', 'content': '<p>Reply &amp; follow-up</p>'}}
+    deleted = {**reply, 'deletedDateTime': '2026-11-30'}
+    channel = {'id': CHANNEL_ID, 'membershipType': 'standard'}
+    page = {'value': [reply, *[deleted] * 19, reply], '@odata.nextLink': 'unused'}
+    responses = [Response(json.dumps(payload).encode()) for payload in (channel, page)]
+    with patch('auth.teams_preview.open_url', side_effect=responses) as send:
+        assert teams_preview.replies('token', TEAM_ID, CHANNEL_ID, parent) == [
+            {'text': 'Reply & follow-up'},
+        ]
+    metadata, listing = [call.args[0] for call in send.call_args_list]
+    base = f'https://graph.microsoft.com/v1.0/teams/{TEAM_ID}/channels/19%3Aabc%40thread.tacv2'
+    assert metadata.full_url == base + '?$select=id,membershipType'
+    assert listing.full_url == f'{base}/messages/{parent}/replies?$top=20'
+    assert listing.get_header('Authorization') == 'Bearer token'
+
+
+@pytest.mark.parametrize('reply_parent', [None, 'another-parent'])
+def test_thread_replies_reject_records_from_a_different_thread(reply_parent):
+    channel = {'id': CHANNEL_ID, 'membershipType': 'standard'}
+    page = {'value': [{'messageType': 'message', 'replyToId': reply_parent}]}
+    responses = [Response(json.dumps(payload).encode()) for payload in (channel, page)]
+    with patch('auth.teams_preview.open_url', side_effect=responses):
+        with pytest.raises(ValueError, match='^Graph message belongs to another thread$'):
+            teams_preview.replies('token', TEAM_ID, CHANNEL_ID, 'parent')
+
+
+@pytest.mark.parametrize('message_id', [None, 123, '', 'a/b', '..', 'a%2fb', 'a?b', 'a#b', 'a' * 129])
+def test_invalid_parent_never_calls_graph(message_id):
+    with patch('auth.teams_preview.open_url') as send:
+        with pytest.raises(ValueError, match='^Invalid message ID$'):
+            teams_preview.replies('token', TEAM_ID, CHANNEL_ID, message_id)
+    send.assert_not_called()
+
+
+def test_thread_replies_do_not_read_nonstandard_channels():
+    channel = {'id': CHANNEL_ID, 'membershipType': 'private'}
+    with patch('auth.teams_preview.open_url', return_value=Response(json.dumps(channel).encode())) as send:
+        with pytest.raises(ValueError, match='^Standard channel required$'):
+            teams_preview.replies('token', TEAM_ID, CHANNEL_ID, 'parent')
+    send.assert_called_once()

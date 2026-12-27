@@ -168,6 +168,82 @@ test('message preview shows the channel and plain text messages', async () => {
   assert.equal(view.status(), '2개 메시지를 불러왔습니다.');
 });
 
+const REPLIES_URL = '/api/teams/replies?team=team-1&channel=chan-1&message=1616989510408';
+const THREAD = { [MESSAGES_URL]: () => ({ body: { items: [{ id: '1616989510408', text: 'root' }, { text: 'no id' }] } }) };
+const thread = (view) => {
+  const li = view.$('message-results').children[0];
+  return { button: li.querySelector('button'), list: li.querySelector('ul') };
+};
+
+test('replies load on request as plain text under their message', async () => {
+  const pending = deferred();
+  const view = await page({ ...THREAD, [REPLIES_URL]: () => pending.promise });
+  await openMessages(view);
+  const { button, list } = thread(view);
+  assert.equal(view.$('message-results').children[1].querySelector('button'), null);
+  assert.equal(view.$('message-results').children[0].textContent, 'root 답글 미리보기');
+  assert.equal(button.type, 'button');
+  assert.equal(list.hidden, true);
+  button.click();
+  await settle();
+  assert.equal(button.disabled, true);
+  pending.resolve({ body: { items: [{ text: 'first' }, { text: '<i>second</i>' }] } });
+  await settle();
+  assert.equal(button.disabled, false);
+  assert.equal(list.hidden, false);
+  assert.deepEqual([...list.children].map((li) => li.textContent), ['first', '<i>second</i>']);
+  assert.equal(list.querySelectorAll('i').length, 0);
+  assert.equal(view.status(), '답글 2개를 불러왔습니다. 첫 페이지에서 최대 20개를 표시합니다.');
+});
+
+test('reloading replies replaces them and hides an empty list', async () => {
+  const items = [{ text: 'first' }];
+  const view = await page({ ...THREAD, [REPLIES_URL]: () => ({ body: { items: [...items] } }) });
+  await openMessages(view);
+  const { button, list } = thread(view);
+  for (let i = 0; i < 2; i++) { button.click(); await settle(); }
+  assert.equal(list.children.length, 1);
+  items.pop();
+  button.click();
+  await settle();
+  assert.equal(list.children.length, 0);
+  assert.equal(list.hidden, true);
+});
+
+test('a failed reply reload hides the old replies and shows the error', async () => {
+  let response = { body: { items: [{ text: 'first' }] } };
+  const view = await page({ ...THREAD, [REPLIES_URL]: () => response });
+  await openMessages(view);
+  const { button, list } = thread(view);
+  button.click();
+  await settle();
+  response = { status: 400, body: { error: 'Teams preview unavailable' } };
+  button.click();
+  await settle();
+  assert.equal(view.status(), 'Teams preview unavailable');
+  assert.equal(list.hidden, true);
+  assert.equal(list.children.length, 0);
+  assert.equal(button.disabled, false);
+});
+
+for (const outcome of [{ body: { items: [{ text: 'late' }] } }, { status: 400, body: { error: 'late error' } }, new Error('late network error')]) {
+  test('a reply result that arrives after a team change is ignored', async () => {
+    const pending = deferred();
+    const view = await page({ ...THREAD, [REPLIES_URL]: () => pending.promise });
+    await openMessages(view);
+    const { button, list } = thread(view);
+    button.click();
+    await settle();
+    view.$('team').dispatchEvent(new view.window.Event('change'));
+    const before = view.status();
+    if (outcome instanceof Error) pending.reject(outcome); else pending.resolve(outcome);
+    await settle();
+    assert.equal(view.status(), before);
+    assert.equal(list.children.length, 0);
+    assert.equal(button.disabled, false);
+  });
+}
+
 test('a message preview error keeps the panel hidden', async () => {
   const view = await page({ [MESSAGES_URL]: () => ({ status: 404, body: { error: 'Teams message preview disabled' } }) });
   await openMessages(view);
