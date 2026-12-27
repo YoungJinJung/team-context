@@ -65,8 +65,9 @@ def collect(token, project):
     project_id, name = _project(token, project)
     records = []
     seen = set()
+    # Oldest first, so an item opened during the run lands at the end instead of shifting the pages.
     for page in range(1, 12):
-        batch = _get(token, f'projects/{project_id}/merge_requests?scope=all&per_page=100&page={page}')
+        batch = _get(token, f'projects/{project_id}/merge_requests?scope=all&order_by=created_at&sort=asc&per_page=100&page={page}')
         if not isinstance(batch, list) or len(batch) > 100:
             raise ValueError('Invalid merge request page')
         if not batch:

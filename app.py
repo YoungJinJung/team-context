@@ -2,15 +2,16 @@
 import importlib
 import json
 import os
+import http.client
 import http.cookies
 import urllib.parse
 import pkgutil
 import threading
-import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import connectors
 from storage import persist, search, remove_public_source, cleanup_unavailable, list_public_sources
+from auth.transport import RATE_LIMIT_MESSAGE, rate_limited
 from auth.sessions import Sessions, prune_expired
 from auth import hosts, source_files
 from auth.providers import PROVIDERS
@@ -50,6 +51,27 @@ CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'sel
 FILE_SCOPES = {"github": "repository", "gitlab": "project"}
 
 class Handler(BaseHTTPRequestHandler):
+    responded = False
+
+    def send_response(self, *args, **kwargs):
+        self.responded = True
+        super().send_response(*args, **kwargs)
+
+    def answer(self, handle):
+        """Run a handler so that an error it does not expect still gets a response instead of a dropped connection."""
+        try:
+            handle()
+        except Exception as error:
+            # Only the type is logged: a message can contain source data.
+            self.log_error("Unexpected %s", type(error).__name__)
+            if not self.responded:
+                self.send(500, {"error": "Unexpected server error"})
+
+    def source_error(self, error, message):
+        if rate_limited(error):
+            return self.send(503, {"error": RATE_LIMIT_MESSAGE})
+        return self.send(502, {"error": message})
+
     def send(self, status, data, content_type="application/json; charset=utf-8"):
         if isinstance(data, (dict, list)):
             data = json.dumps(data, ensure_ascii=False).encode()
@@ -177,6 +199,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(502, {"error": "Unable to collect private data"})
 
     def do_GET(self):
+        self.answer(self.get)
+
+    def do_POST(self):
+        self.answer(self.post)
+
+    def get(self):
         parsed = urllib.parse.urlsplit(self.path)
         for provider in PROVIDERS.values():
             if parsed.path == f"/oauth/{provider.id}/callback":
@@ -335,8 +363,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"records": search(query)})
             except ValueError as error:
                 return self.send(400, {"error": str(error)})
-            except (OSError, BotoCoreError, ClientError, KeyError, TypeError):
-                return self.send(502, {"error": "Unable to search local storage."})
+            except (OSError, http.client.HTTPException, BotoCoreError, ClientError, KeyError, TypeError) as error:
+                return self.source_error(error, "Unable to search local storage.")
         if parsed.path in ("/api/linear/teams", "/api/linear/issues"):
             if self.headers.get("Host") != "127.0.0.1:8765":
                 return self.send(403, {"error": "Invalid host"})
@@ -360,7 +388,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, [m.MANIFEST for m in discover().values()])
         self.send(404, {"error": "Not found"})
 
-    def do_POST(self):
+    def post(self):
         for provider in PROVIDERS.values():
             if self.path in (f"/api/{provider.id}/start", f"/api/{provider.id}/disconnect"):
                 return self.oauth_manage(provider)
@@ -477,8 +505,8 @@ class Handler(BaseHTTPRequestHandler):
                 with STORAGE_LOCK:
                     count = cleanup_unavailable()
                 return self.send(200, {"removed": count})
-            except (OSError, BotoCoreError, ClientError, ValueError, KeyError, TypeError):
-                return self.send(502, {"error": "Unable to verify or clean local records"})
+            except (OSError, http.client.HTTPException, BotoCoreError, ClientError, ValueError, KeyError, TypeError) as error:
+                return self.source_error(error, "Unable to verify or clean local records")
         if self.path not in ("/api/collect", "/api/remove-source"):
             return self.send(404, {"error": "Not found"})
         if self.headers.get("Origin") not in (None, "http://127.0.0.1:8765", "http://localhost:8765"):
@@ -488,7 +516,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 4096:
                 raise ValueError("Invalid request size")
             payload = json.loads(self.rfile.read(length))
-            module = discover().get(payload.get("connector"))
+            module = discover().get(payload.get("connector")) if isinstance(payload, dict) else None
             if module is None or not isinstance(payload.get("config"), dict):
                 raise ValueError("Invalid connector or configuration")
             with STORAGE_LOCK:
@@ -503,8 +531,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send(200, {"records": records})
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self.send(400, {"error": str(exc)})
-        except (urllib.error.URLError, TimeoutError, OSError, BotoCoreError, ClientError):
-            self.send(502, {"error": "Unable to fetch or store data. Check the source service and local AWS emulator."})
+        except (OSError, http.client.HTTPException, BotoCoreError, ClientError, KeyError, AttributeError) as error:
+            self.source_error(error, "Unable to fetch or store data. Check the source service and local AWS emulator.")
 
 
 if __name__ == "__main__":

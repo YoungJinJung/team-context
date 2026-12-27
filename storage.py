@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 from local_aws import client
-from source_verification import current, status
+from source_verification import statuses
 
 
 def clients():
@@ -54,25 +54,34 @@ def persist(connection, records):
     dynamodb.put_item(TableName='team-context-sync', Item={'connection_id': {'S': connection}, 'count': {'N': str(len(records))}})
 
 
+def _public_records():
+    """Yield each stored public record with its key."""
+    s3, _ = clients()
+    for page in s3.get_paginator('list_objects_v2').paginate(Bucket='team-context-records'):
+        for item in page.get('Contents', []):
+            key = item['Key']
+            if key.startswith('private/'):
+                continue
+            record = json.loads(s3.get_object(Bucket='team-context-records', Key=key)['Body'].read())
+            if record.get('visibility') == 'public':
+                yield key, record
+
+
 def search(query):
     query = query.strip().casefold()
     if len(query) < 2 or len(query) > 100:
         raise ValueError('Search query must contain 2 to 100 characters')
-    s3, _ = clients()
+    matches, stored_ids = [], []
+    for _, record in _public_records():
+        stored_ids.append(record.get('id'))
+        if query in (record.get('title', '') + ' ' + record.get('body', '')).casefold():
+            matches.append(record)
     results = []
-    pages = s3.get_paginator('list_objects_v2').paginate(Bucket='team-context-records')
-    for page in pages:
-        for item in page.get('Contents', []):
-            if item['Key'].startswith('private/'):
-                continue
-            body = s3.get_object(Bucket='team-context-records', Key=item['Key'])['Body'].read()
-            record = json.loads(body)
-            if record.get('visibility') != 'public':
-                continue
-            if query in (record.get('title', '') + ' ' + record.get('body', '')).casefold() and current(record):
-                results.append(record)
-                if len(results) == 30:
-                    return results
+    for record, state in statuses(matches, stored_ids):
+        if state == 'current':
+            results.append(record)
+            if len(results) == 30:
+                break
     return results
 
 
@@ -86,24 +95,15 @@ def remove_public_source(connection):
 
 
 def cleanup_unavailable():
+    """Delete public records whose source is gone. Each deletion is final, so a failed run keeps its progress."""
     s3, _ = clients()
-    candidates = []
-    for page in s3.get_paginator('list_objects_v2').paginate(Bucket='team-context-records'):
-        for item in page.get('Contents', []):
-            key = item['Key']
-            if key.startswith('private/'):
-                continue
-            record = json.loads(s3.get_object(Bucket='team-context-records', Key=key)['Body'].read())
-            record_id = record.get('id')
-            if record.get('visibility') != 'public' or not isinstance(record_id, str):
-                continue
-            if key != _record_key(record_id):
-                continue
-            if status(record) == 'unavailable':
-                candidates.append(key)
-    for key in candidates:
-        s3.delete_object(Bucket='team-context-records', Key=key)
-    return len(candidates)
+    records = [record for key, record in _public_records() if isinstance(record.get('id'), str) and key == _record_key(record['id'])]
+    count = 0
+    for record, state in statuses(records, [record['id'] for record in records]):
+        if state == 'unavailable':
+            s3.delete_object(Bucket='team-context-records', Key=_record_key(record['id']))
+            count += 1
+    return count
 
 
 def list_public_sources():

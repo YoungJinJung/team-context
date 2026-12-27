@@ -1,5 +1,6 @@
 """Local read-only MCP interface for public, source-revalidated records."""
 from mcp.server import MCPServer
+from auth.transport import RATE_LIMIT_MESSAGE, rate_limited
 from storage import search
 
 server = MCPServer('Team Context', instructions='Search public team records and cite the returned source URLs.')
@@ -16,7 +17,9 @@ def search_context(query: str) -> dict:
         return {'items': [{'title': item['title'], 'url': item['url'],
                            'type': item['type'], 'updated_at': item['updated_at'],
                            'snippet': item.get('body', '')[:500]} for item in records]}
-    except Exception:
+    except Exception as error:
+        if rate_limited(error):
+            return {'error': RATE_LIMIT_MESSAGE}
         return {'error': 'Unable to search public sources'}
 
 

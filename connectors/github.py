@@ -19,8 +19,9 @@ def collect(config):
     repository = config["repository"]
     pulls = []
     seen = set()
+    # Oldest first, so an item opened during the run lands at the end instead of shifting the pages.
     for page in range(1, 101):
-        url = f"https://api.github.com/repos/{repository}/pulls?state=all&per_page=100&page={page}"
+        url = f"https://api.github.com/repos/{repository}/pulls?state=all&sort=created&direction=asc&per_page=100&page={page}"
         request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "team-context-mvp"})
         with open_url(request) as response:
             batch = json.load(response)

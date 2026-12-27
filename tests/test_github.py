@@ -40,7 +40,7 @@ class ConnectorContractTest(unittest.TestCase):
         result = github.collect({'repository': 'Org/Repo'})
         self.assertEqual(result, [{'id': 'github:org/repo:pr:7', 'visibility': 'public', 'type': 'pull_request', 'title': 'Fix', 'url': payload[0]['html_url'], 'updated_at': 'now', 'body': 'description'}])
         req = urlopen.call_args.args[0]
-        self.assertEqual(req.full_url, 'https://api.github.com/repos/Org/Repo/pulls?state=all&per_page=100&page=1')
+        self.assertEqual(req.full_url, 'https://api.github.com/repos/Org/Repo/pulls?state=all&sort=created&direction=asc&per_page=100&page=1')
         self.assertEqual(req.get_header('Accept'), 'application/vnd.github+json')
         self.assertEqual(req.get_header('User-agent'), 'team-context-mvp')
 
@@ -64,7 +64,7 @@ class PaginationTest(unittest.TestCase):
         records = github.collect({'repository': 'a/b'})
         self.assertEqual(len(records), 101)
         self.assertEqual(records[-1]['id'], 'github:a/b:pr:101')
-        self.assertEqual(open_url.call_args_list[1].args[0].full_url, 'https://api.github.com/repos/a/b/pulls?state=all&per_page=100&page=2')
+        self.assertEqual(open_url.call_args_list[1].args[0].full_url, 'https://api.github.com/repos/a/b/pulls?state=all&sort=created&direction=asc&per_page=100&page=2')
 
     @patch('connectors.github.open_url')
     def test_empty_page_and_failed_next_page(self, open_url):
