@@ -71,7 +71,7 @@ def test_collect_commits_complete_snapshot_only():
     s3=Mock()
     with patch('auth.github_private._get',side_effect=[{'id':42,'full_name':'a/b'},[pull()],[]]) as get, patch('auth.github_private.clients',return_value=(s3,Mock())):
         assert private.collect('token','a/b') == 1
-    assert [call.args for call in get.call_args_list] == [('token','repos/a/b'),('token','repos/a/b/pulls?state=all&per_page=100&page=1'),('token','repos/a/b/pulls?state=all&per_page=100&page=2')]
+    assert [call.args for call in get.call_args_list] == [('token','repos/a/b'),('token','repos/a/b/pulls?state=all&sort=created&direction=asc&per_page=100&page=1'),('token','repos/a/b/pulls?state=all&sort=created&direction=asc&per_page=100&page=2')]
     call=s3.put_object.call_args.kwargs
     assert call['Bucket']=='team-context-records' and call['Key']=='private/github/42.json' and call['ContentType']=='application/json'
     assert json.loads(call['Body']) == snapshot()

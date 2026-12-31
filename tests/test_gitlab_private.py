@@ -60,7 +60,7 @@ def test_collect_only_commits_after_complete_source():
     with patch('auth.gitlab_private._get', side_effect=[{'id':42,'path_with_namespace':'a/b'}, [mr()], []]) as get, patch('auth.gitlab_private.clients', return_value=(s3, Mock())):
         assert private.collect('token','a/b') == 1
     assert get.call_args_list[0].args == ('token','projects/a%2Fb')
-    assert get.call_args_list[1].args == ('token','projects/42/merge_requests?scope=all&per_page=100&page=1')
+    assert get.call_args_list[1].args == ('token','projects/42/merge_requests?scope=all&order_by=created_at&sort=asc&per_page=100&page=1')
     call=s3.put_object.call_args.kwargs
     assert call['Bucket'] == 'team-context-records' and call['Key'] == 'private/gitlab/42.json' and call['ContentType'] == 'application/json'
     assert json.loads(call['Body']) == snapshot()

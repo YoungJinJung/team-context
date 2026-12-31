@@ -3,7 +3,10 @@ import json
 from unittest.mock import patch
 from urllib.error import HTTPError
 import pytest
-from source_verification import current
+from source_verification import status
+
+
+def current(record): return status(record) == 'current'
 
 
 class Response(io.BytesIO):
@@ -62,9 +65,15 @@ def test_extra_metadata_is_not_exposed():
 
 
 def test_status_distinguishes_unavailable_changed_and_invalid():
-    from source_verification import status
     with patch('source_verification.open_url', side_effect=HTTPError('https://api.github.com', 404, 'missing', {}, None)):
         assert status(GITHUB) == 'unavailable'
     with patch('source_verification.open_url', return_value=Response(json.dumps({**GITHUB_ITEM, 'title': 'new'}).encode())):
         assert status(GITHUB) == 'changed'
     assert status({'id': 'untrusted'}) == 'invalid'
+
+
+def test_gitlab_description_is_compared():
+    item = json.dumps({**GITLAB_ITEM, 'description': 'details'}).encode()
+    with patch('source_verification.open_url', side_effect=lambda request: Response(item)):
+        assert current({**GITLAB, 'body': 'details'}) is True
+        assert current(GITLAB) is False

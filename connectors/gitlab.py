@@ -21,8 +21,9 @@ def collect(config):
     encoded = urllib.parse.quote(project, safe='')
     merges = []
     seen = set()
+    # Oldest first, so an item opened during the run lands at the end instead of shifting the pages.
     for page in range(1, 101):
-        url = f'https://gitlab.com/api/v4/projects/{encoded}/merge_requests?scope=all&per_page=100&page={page}'
+        url = f'https://gitlab.com/api/v4/projects/{encoded}/merge_requests?scope=all&order_by=created_at&sort=asc&per_page=100&page={page}'
         request = urllib.request.Request(url, headers={'Accept': 'application/json', 'User-Agent': 'team-context-mvp'})
         with open_url(request) as response:
             batch = json.load(response)

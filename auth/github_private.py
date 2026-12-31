@@ -8,7 +8,7 @@ import urllib.request
 
 from botocore.exceptions import ClientError
 from auth import hosts
-from auth.transport import open_url
+from auth.transport import open_url, rate_limited
 from connectors.github import connection_id
 from storage import clients
 
@@ -22,8 +22,8 @@ def _get(token, path, limit=None):
         with open_url(request) as response:
             body = response.read(limit + 1)
     except urllib.error.HTTPError as error:
-        # GitHub also answers 403 over a rate limit. Search must fail then, not treat the item as hidden.
-        if error.code == 403 and (error.headers.get('x-ratelimit-remaining') == '0' or error.headers.get('retry-after') or b'rate limit' in error.read(65536).lower()):
+        # Search must fail over a rate limit, not treat the item as hidden.
+        if rate_limited(error):
             raise OSError('GitHub rate limit exceeded') from None
         raise
     if len(body) > limit:
@@ -68,8 +68,9 @@ def _key(repository_id):
 def collect(token, repository):
     repository_id, name = _repository(token, repository)
     records, seen = [], set()
+    # Oldest first, so an item opened during the run lands at the end instead of shifting the pages.
     for page in range(1, 12):
-        batch = _get(token, f'repos/{name}/pulls?state=all&per_page=100&page={page}')
+        batch = _get(token, f'repos/{name}/pulls?state=all&sort=created&direction=asc&per_page=100&page={page}')
         if not isinstance(batch, list) or len(batch) > 100:
             raise ValueError('Invalid pull request page')
         if not batch:

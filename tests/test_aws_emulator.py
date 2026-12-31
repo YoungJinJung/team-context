@@ -72,7 +72,7 @@ def test_search_returns_public_records_from_s3():
     persist('github:local/search', records)
     try:
         from unittest.mock import patch
-        with patch("storage.current", return_value=True):
+        with patch("storage.statuses", side_effect=lambda records, stored: ((record, 'current') for record in records)):
             assert storage.search(unique) == records[:1]
     finally:
         s3, db = clients()
@@ -250,10 +250,10 @@ def test_cleanup_unavailable_only_removes_matching_local_record():
     persist('github:local/cleanup', records[:1])
     persist('github:local/keep', records[1:])
     s3, db = clients()
-    def status(record):
-        return 'unavailable' if record['id'] == records[0]['id'] else 'current'
+    def statuses(found, stored):
+        return ((record, 'unavailable' if record['id'] == records[0]['id'] else 'current') for record in found)
     try:
-        with patch('storage.status', side_effect=status):
+        with patch('storage.statuses', side_effect=statuses):
             assert storage.cleanup_unavailable() == 1
         from botocore.exceptions import ClientError
         with pytest.raises(ClientError): s3.get_object(Bucket='team-context-records', Key=hashlib.sha256(records[0]['id'].encode()).hexdigest() + '.json')
@@ -397,8 +397,8 @@ def test_private_gitlab_snapshot_requires_current_requester_access():
         if token != 'allowed' or not state['allowed']:
             raise HTTPError('https://gitlab.com', 403, 'denied', {}, None)
         if path == 'projects/' + encoded_project: return {'id':project_id,'path_with_namespace':'a/b'}
-        if path.endswith('?scope=all&per_page=100&page=1'): return [record]
-        if path.endswith('?scope=all&per_page=100&page=2'): return []
+        if path.endswith('?scope=all&order_by=created_at&sort=asc&per_page=100&page=1'): return [record]
+        if path.endswith('?scope=all&order_by=created_at&sort=asc&per_page=100&page=2'): return []
         if path.endswith('/merge_requests/1'): return {**record, 'title':state['title']}
         raise AssertionError(path)
     s3,_ = clients()
@@ -633,13 +633,13 @@ def test_mcp_search_excludes_private_snapshots_and_revalidates_public():
     try:
         s3.put_object(Bucket='team-context-records', Key=key, Body=json.dumps(public).encode())
         s3.put_object(Bucket='team-context-records', Key=private_key, Body=json.dumps({'visibility':'private','title':marker}).encode())
-        with patch('storage.current', return_value=True) as current:
+        with patch('storage.statuses', side_effect=lambda records, stored: ((record, 'current') for record in records)) as statuses:
             result = search_context(marker)
         assert len(result['items']) == 1 and result['items'][0]['snippet'] == 'public'
-        current.assert_called_once_with(public)
-        with patch('storage.current', return_value=False):
+        assert statuses.call_args.args[0] == [public] and marker in statuses.call_args.args[1]
+        with patch('storage.statuses', side_effect=lambda records, stored: ((record, 'changed') for record in records)):
             assert search_context(marker) == {'items':[]}
-        with patch('storage.current', side_effect=OSError('secret')):
+        with patch('storage.statuses', side_effect=OSError('secret')):
             assert search_context(marker) == {'error':'Unable to search public sources'}
     finally:
         s3.delete_object(Bucket='team-context-records', Key=key)

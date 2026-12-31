@@ -29,7 +29,7 @@ def test_collect_maps_records_and_encodes_nested_project(urlopen):
     assert gitlab.connection_id(config) == 'gitlab:group/sub/repo'
     assert gitlab.collect(config) == [{'id': 'gitlab:group/sub/repo:mr:12', 'visibility': 'public', 'type': 'merge_request', 'title': 'Fix bug', 'url': merges[0]['web_url'], 'updated_at': 'today', 'body': 'details'}, {'id': 'gitlab:group/sub/repo:mr:13', 'visibility': 'public', 'type': 'merge_request', 'title': 'Empty', 'url': merges[1]['web_url'], 'updated_at': 'later', 'body': ''}]
     req = urlopen.call_args.args[0]
-    assert req.full_url == 'https://gitlab.com/api/v4/projects/Group%2FSub%2FRepo/merge_requests?scope=all&per_page=100&page=1'
+    assert req.full_url == 'https://gitlab.com/api/v4/projects/Group%2FSub%2FRepo/merge_requests?scope=all&order_by=created_at&sort=asc&per_page=100&page=1'
     assert req.get_header('Accept') == 'application/json'
     assert req.get_header('User-agent') == 'team-context-mvp'
     assert urlopen.call_args.kwargs == {}
@@ -43,7 +43,7 @@ def test_paginates_using_fixed_api_urls():
     with patch('connectors.gitlab.open_url', side_effect=[Response(json.dumps([merge(i) for i in range(1, 101)]).encode()), Response(json.dumps([merge(101)]).encode())]) as open_url:
         records = gitlab.collect({'project': 'a/b'})
     assert len(records) == 101 and records[-1]['id'] == 'gitlab:a/b:mr:101'
-    assert open_url.call_args_list[1].args[0].full_url == 'https://gitlab.com/api/v4/projects/a%2Fb/merge_requests?scope=all&per_page=100&page=2'
+    assert open_url.call_args_list[1].args[0].full_url == 'https://gitlab.com/api/v4/projects/a%2Fb/merge_requests?scope=all&order_by=created_at&sort=asc&per_page=100&page=2'
 
 
 def test_empty_page_and_partial_failure():
