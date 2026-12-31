@@ -103,11 +103,41 @@ async function previewTeamsMessages(team,channel){
         for(const item of data.items){
             const li=document.createElement('li');
             li.textContent=item.text;
+            if(item.id){
+                const button=document.createElement('button');
+                const replies=document.createElement('ul');
+                replies.hidden=true;
+                button.type='button';
+                button.textContent='답글 미리보기';
+                button.addEventListener('click',()=>previewTeamsReplies(team,channel.id,item.id,button,replies));
+                li.append(' ',button,replies);
+            }
             teamsMessageResults.append(li);
         }
         teamsMessages.hidden=false;
         teamsStatus.textContent=`${data.items.length}개 메시지를 불러왔습니다.`;
     }catch(error){if(request===teamsRequest)teamsStatus.textContent=error.message}
+}
+async function previewTeamsReplies(team,channel,message,button,list){
+    const request=teamsRequest;
+    button.disabled=true;
+    list.hidden=true;
+    list.replaceChildren();
+    try{
+        const query=new URLSearchParams({team,channel,message});
+        const response=await fetch('/api/teams/replies?'+query);
+        const data=await response.json();
+        if(request!==teamsRequest)return;
+        if(!response.ok)throw Error(data.error);
+        for(const item of data.items){
+            const li=document.createElement('li');
+            li.textContent=item.text;
+            list.append(li);
+        }
+        list.hidden=data.items.length===0;
+        teamsStatus.textContent=`답글 ${data.items.length}개를 불러왔습니다. 첫 페이지에서 최대 20개를 표시합니다.`;
+    }catch(error){if(request===teamsRequest)teamsStatus.textContent=error.message}
+    finally{button.disabled=false}
 }
 async function collectTeamsChannel(team,channel,button){
     const request=teamsRequest;

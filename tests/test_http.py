@@ -1079,3 +1079,27 @@ def test_source_file_routes_use_the_requester_and_hide_failures(client, provider
             assert response.status == status and json.loads(data) == {'error': collected}
             response, data = request(client, 'GET', search_path, headers=headers)
             assert response.status == status and json.loads(data) == {'error': searched}
+
+
+def test_teams_reply_preview_uses_the_same_permission_and_session(client, monkeypatch):
+    env = 'TEAMS_ENABLE_MESSAGE_PREVIEW'
+    path = '/api/teams/replies?team=selected-team&channel=19%3Aabc%40thread.tacv2&message=1616989510408'
+    host = {'Host': '127.0.0.1:8765', 'Cookie': 'team_context_teams_session=teams-session'}
+    monkeypatch.delenv(env, raising=False)
+    with patch('app.TEAMS_SESSIONS') as sessions:
+        response, data = request(client, 'GET', path, headers=host)
+        assert response.status == 404 and json.loads(data) == {'error': 'Teams message preview disabled'}
+        sessions.use.assert_not_called()
+
+        monkeypatch.setenv(env, '1')
+        response, _ = request(client, 'GET', path, headers={'Host': 'example.invalid'})
+        assert response.status == 403
+        sessions.use.assert_not_called()
+
+        sessions.use.side_effect = lambda session, operation: operation('teams-token')
+        with patch('app.teams_preview.replies', return_value=[{'text': 'hello'}]) as replies:
+            response, data = request(client, 'GET', path, headers=host)
+        assert response.status == 200 and json.loads(data) == {'items': [{'text': 'hello'}]}
+        assert response.getheader('Cache-Control') == 'no-store'
+        assert sessions.use.call_args.args[0] == 'teams-session'
+        replies.assert_called_once_with('teams-token', 'selected-team', '19:abc@thread.tacv2', '1616989510408')

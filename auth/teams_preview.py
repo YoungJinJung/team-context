@@ -103,9 +103,12 @@ def text(body):
     return content.strip()[:2000]
 
 
-def messages(token, team_id, channel_id):
-    url = standard_channel_url(token, team_id, channel_id)
-    data = _request(token, url + '/messages?$top=20')
+def _valid_message_id(value):
+    return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._~-]{0,127}', value) is not None
+
+
+def _message_page(token, url, *, parent=None):
+    data = _request(token, url + '?$top=20')
     if not isinstance(data, dict) or not isinstance(data.get('value'), list):
         raise ValueError('Invalid Graph response')
     items = []
@@ -114,7 +117,24 @@ def messages(token, team_id, channel_id):
             raise ValueError('Invalid Graph message')
         if message.get('messageType') != 'message' or message.get('deletedDateTime') is not None:
             continue
+        if message.get('replyToId') != parent:
+            raise ValueError('Graph message belongs to another thread')
         value = text(message.get('body'))
         if value:
-            items.append({'text': value})
+            item = {'text': value}
+            if parent is None and _valid_message_id(message.get('id')):
+                item['id'] = message['id']
+            items.append(item)
     return items
+
+
+def messages(token, team_id, channel_id):
+    url = standard_channel_url(token, team_id, channel_id)
+    return _message_page(token, url + '/messages')
+
+
+def replies(token, team_id, channel_id, message_id):
+    if not _valid_message_id(message_id):
+        raise ValueError('Invalid message ID')
+    url = standard_channel_url(token, team_id, channel_id)
+    return _message_page(token, url + '/messages/' + message_id + '/replies', parent=message_id)
